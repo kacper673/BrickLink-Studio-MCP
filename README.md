@@ -1,1 +1,70 @@
-# BrickLink-Studio-MCP
+# BrickLink Studio MCP
+
+An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant (Claude Desktop, Claude Code, …) create and edit
+[BrickLink Studio 2.0](https://www.bricklink.com/v3/studio/main.page) models. It reads and writes `.io`, `.ldr` and `.mpd`
+files directly and uses the part and colour tables and the LDraw geometry library that ship with Studio, so it needs
+**no network access and no BrickLink API keys**.
+
+> Unofficial project. Not affiliated with or endorsed by the LEGO Group or BrickLink. LEGO® is a trademark of the LEGO Group.
+
+## Requirements
+
+- Python 3.10+
+- BrickLink Studio 2.0 installed locally (the server reads its `data` and `ldraw` folders)
+- Windows is the primary target (default install path, `open_in_studio`); the rest should work anywhere `STUDIO_DIR` points to a Studio install
+
+## Installation
+
+```bash
+git clone https://github.com/kacper673/BrickLink-Studio-MCP.git
+cd BrickLink-Studio-MCP
+python -m venv .venv
+.venv\Scripts\activate        # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### Configuration
+
+| Variable     | Default                          | Meaning                          |
+|--------------|----------------------------------|----------------------------------|
+| `STUDIO_DIR` | `C:\Program Files\Studio 2.0`    | Studio 2.0 installation folder   |
+
+### Claude Desktop / Claude Code
+
+Add to your MCP config (`claude_desktop_config.json`) or use `claude mcp add`:
+
+```json
+{
+  "mcpServers": {
+    "bricklink-studio": {
+      "command": "python",
+      "args": ["C:\\path\\to\\BrickLink-Studio-MCP\\server.py"],
+      "env": { "STUDIO_DIR": "C:\\Program Files\\Studio 2.0" }
+    }
+  }
+}
+```
+
+## Tools
+
+| Tool | What it does |
+|------|--------------|
+| `search_parts`, `get_part_info`, `list_colors` | Browse Studio's part and colour catalog |
+| `get_model_info`, `list_placements`, `get_parts_list` | Inspect a model |
+| `render_model` | Render a PNG preview from any angle |
+| `check_collisions` | Find overlapping parts |
+| `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
+| `add_parts`, `update_parts`, `remove_parts` | Edit placements |
+| `create_submodel`, `add_step` | Structure the model and build steps |
+| `open_in_studio` | Open the model in Studio |
+
+Units are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
+
+## Safety
+
+- The first time an `.io` file is modified, a `.io.bak` backup is created next to it.
+- Tools read and write any path the server process can access. Only connect it to assistants you trust.
+
+## License
+
+[MIT](LICENSE)
