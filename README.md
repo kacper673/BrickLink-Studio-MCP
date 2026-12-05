@@ -7,6 +7,11 @@ files directly and uses the part and colour tables and the LDraw geometry librar
 
 > Unofficial project. Not affiliated with or endorsed by the LEGO Group or BrickLink. LEGO® is a trademark of the LEGO Group.
 
+![Vision bust built by script: front, three-quarter, side and back views](docs/images/vision-bust.png)
+
+*A Vision bust designed entirely by an agent with this server and the [`lego-studio-design`](skills/lego-studio-design/SKILL.md) skill,
+rendered with the skill's outline renderer.*
+
 ## Requirements
 
 - Python 3.10+
@@ -59,6 +64,22 @@ Add to your MCP config (`claude_desktop_config.json`) or use `claude mcp add`:
 | `open_in_studio` | Open the model in Studio |
 
 Units are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
+
+## Agent skill: `lego-studio-design`
+
+[`skills/lego-studio-design/`](skills/lego-studio-design/SKILL.md) holds what was learned building the bust:
+how official LEGO busts are built (studs-out core, curved cladding), SNOT coordinate rules, a verified part-geometry table,
+and sculpting and process lessons. It also ships the tools that made it work:
+
+- `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand
+- `scripts/viz.py`: a depth-buffered renderer with outlines, and a part-shape profiler
+- `examples/build_vision.py`: the full bust as a worked example
+
+To use it in Claude Code, copy or link the folder into `.claude/skills/` of your project (or `~/.claude/skills/`).
+
+![Close-up of the head from four angles](docs/images/vision-head.png)
+
+![Earlier iteration of the bust, front and three-quarter view](docs/images/vision-bust-closeup.png)
 
 ## Safety
 
