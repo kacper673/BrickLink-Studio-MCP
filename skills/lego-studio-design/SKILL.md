@@ -1,9 +1,12 @@
 ---
 name: lego-studio-design
-description: Design LEGO models (MOCs, character busts, display sculpts) for BrickLink Studio by generating LDraw from a Python script and converting to .io with the BrickLink-Studio-MCP server. Use when asked to build, sculpt or improve a LEGO model for Studio, place parts with SNOT/cladding techniques, or check a model by rendering it.
+description: Design LEGO models (MOCs, helmets, masks, character heads and busts, display sculpts) for BrickLink Studio by generating LDraw from a Python script and converting to .io with the BrickLink-Studio-MCP server. Use when asked to build, sculpt or improve a LEGO model for Studio, to build the head, helmet, mask, cowl or bust of any character, to place parts with SNOT/cladding techniques, or to check a model by rendering it or testing whether it holds together.
 ---
 
 # Designing LEGO models for BrickLink Studio by script
+
+> **Building a helmet, mask, head or bust of a character? Read [`references/helmet-guide.md`](references/helmet-guide.md) first**
+> and start from `scripts/helmet.py`. This file is the background: coordinates, placement, part geometry, process.
 
 Learned while building a Marvel-style Vision bust for Studio as a `.io` file (see `examples/build_vision.py`).
 Everything here was learned by doing it wrong first.
@@ -25,12 +28,18 @@ Files in this skill (paths relative to this folder; the MCP server is `server.py
 
 | File | Purpose |
 |---|---|
-| `scripts/lego.py` | Placement library: `Model`, `Frame`, `world()`, collision check |
+| `references/helmet-guide.md` | How official helmets, masks and heads are built, with recipes, height maps, checks and a set catalogue |
+| `scripts/helmet.py` | Stand, SNOT core and height-map panels: `Helmet`, `sculpt`, `paint`, `build` |
+| `scripts/lego.py` | Placement library: `Model`, `Frame` (`put`, `joint`, `tilt`), `corner`, `mirrored()`, `world()` |
+| `scripts/check.py` | Buildability check: floating parts, stud clashes, overlaps of tilted parts, open slope steps |
 | `scripts/viz.py` | Renderer with outlines, and a part-shape profiler |
+| `examples/build_chief.py` | Studded helmet: recessed visor, overhanging brow, hinged cheeks |
+| `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
+| `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |
 | `../../server.py` | The Studio MCP server; importable as a Python module |
 
-Copy `examples/build_vision.py` as the starting point for a new model and keep it next to `scripts/`
+Copy the nearest example as the starting point for a new model and keep it next to `scripts/`
 (or adjust its `sys.path` line). `scripts/` finds `server.py` two folders up.
 
 ## 2. How the official busts are built (sets 76326 Iron Spider-Man, 76327 Iron Man MK4)
@@ -72,7 +81,12 @@ F.put(part, color, u0, v0, w, face, sym=False)
 - `w`: height of the part's base above the surface, in plates.
 - `face`: which way the part's local −Z points (`'+u' '-u' '+v' '-v'`). Local −Z is the low end of a slope and the
   direction a side stud faces.
-- `sym=True`: also place the mirror image across `u = 0`, swapping left/right parts.
+- `sym=True`: also place the mirror image across `u = 0`. The mirrored part number and rotation are found by comparing geometry, so
+  corner pieces and left/right wedges come out right.
+
+Also in `lego.py`: `with m.mirrored():` builds one half of anything, tilted or not, and mirrors it across x = 0;
+`Frame.joint(...)` places a hinge, clip or ball pair at an angle and returns the moving surface; `corner(part, su, sv)` gives the
+`face` that turns a corner part's outer corner to one side.
 
 Rotation matrix columns are `[N × f, −N, −f]` where `f` is the facing direction. The position is solved from the
 part's stud-less bounding box, so rotated parts never need hand-computed origins. This removed almost all placement bugs.
@@ -91,12 +105,13 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
   `viz.py` does a numpy depth-buffer render with outlines on part boundaries, creases and depth jumps:
   `python scripts/viz.py render model.ldr out.png 0,8 32,15 90,8 150,15`
 - **Renderer speed:** subdivide large triangles until they fit a ~14 px box, bucket triangles by bounding-box size,
-  use float32, no supersampling. About 8 s per view for ~250 parts with studs.
+  use float32, no supersampling. Four views of a 430-part model take about 11 s.
 - **Part profiler:** `python scripts/viz.py profile 15068 11477 …` prints the bounding box and a top-height map on a 10 LDU
   grid. Use it to find which end of a slope is low and where the origin is, instead of guessing.
-- **Collision check:** stud-less axis-aligned boxes with 1 LDU tolerance. It catches orientation mistakes immediately.
-  It gives false positives for a small part in the open corner of a quarter-round part, and it says nothing about
-  whether a part is actually held by a stud.
+- **Buildability check:** `python scripts/check.py model.ldr`, or the MCP tool `check_buildability`. It tests whether every part is held by
+  a stud or joint and compares oriented boxes, so tilted parts are judged correctly. See section 12 of the helmet guide.
+- **Quick collision check:** `Model.collisions()`, stud-less axis-aligned boxes with 1 LDU tolerance. Catches orientation mistakes; gives
+  false positives for a small part in the open corner of a quarter-round part and for tilted parts.
 - **PDF instructions:** the Read tool needs poppler, which may be missing. PyMuPDF (`fitz`) renders pages; tile four
   pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`, script in another folder.
 - On Windows the Python user site-packages are disabled by `-I`; use `-P` if you need installed packages.
@@ -107,7 +122,7 @@ All slopes: **unrotated, the low end is at −Z**.
 
 | Part | What it is | Notes |
 |---|---|---|
-| 15068 / 11477 | Curved slope 2×2 / 2×1, 2 plates high | Origin at the **bottom** (y −16…0). Height 7 at low end, 16 at high end |
+| 15068 / 11477 | Curved slope 2×2 / 2×1, 2 plates high | Origin at the **bottom** (y −16…0). Height 7 at low end, 16 at high end. **Stepped underneath:** the high half starts 1 plate higher, so it needs a plate under it |
 | 7302 / 8235 | Curved slope 3×1 / 3×4, 2 plates high | Origin at top. Good for a deck sloping to the front |
 | 93273 / 7547 | Double-curved arch 4×1 / 4×2 | Arch along local Z |
 | 49307 | Double-curved 1×1, 2 plates high | Small rounded bump; arch along local Z |
@@ -176,14 +191,15 @@ LDraw colour codes used: Black 0, White 15, Dark Red 320, Sand Blue 379, Light B
 - **Change one feature per pass** and keep the previous version's lines easy to restore.
 - Deliver a close-up of the area changed, not only the full model.
 - Keep the build script as the source of truth; regenerate the `.ldr` and `.io` every time.
-- Report what is still weak. The overlap check is not a buildability check: it does not prove parts are attached,
-  and several pieces in this model hang on one or two studs.
+- Report what is still weak. No overlaps does not mean buildable: the Vision bust had none, yet `check.py` later found six slopes
+  at the back that touched no stud at all.
 - Complex soft shapes (a cape with folds) may need a different technique or a custom part; park them rather than
   spend passes on a brick wall.
 
 ## 9. Known gaps in this project
 
-- No check that every part is connected to a stud.
-- The cape is a plain brick wall with a stepped collar.
-- No nameplate on the pedestal.
-- Not verified by opening the latest `.io` in Studio; only the conversion and the script's own render were checked.
+- `check.py` assumes that hinges, clips and pins hold when they touch, and knows nothing about friction, weight or build order.
+- No check whether a part exists in the chosen colour.
+- Vision bust: 46 curved slopes on flat plates have an open 1-plate step under their thick half (`check.py` lists them);
+  the cape is a plain brick wall with a stepped collar.
+- None of the examples was opened in Studio or built with real bricks; only the conversion, the checks and the renders were looked at.

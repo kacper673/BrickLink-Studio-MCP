@@ -5,6 +5,7 @@
 """
 import math
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -18,13 +19,9 @@ GEO = server._lib_geo
 
 
 def read_ldr(path):
-    out = []
-    for ln in Path(path).read_text(encoding="utf-8").splitlines():
-        t = ln.split()
-        if len(t) >= 15 and t[0] == "1":
-            v = [float(x) for x in t[2:14]]
-            out.append((int(t[1]), np.array(v[0:3]), np.array(v[3:12]).reshape(3, 3), " ".join(t[14:])))
-    return out
+    """Placements of an .ldr, .mpd or .io file with submodels expanded."""
+    return [(c, np.asarray(p, dtype=float), np.asarray(r, dtype=float), ref)
+            for c, p, r, ref, _ in server.Model.load(str(path)).flat()]
 
 
 def gather(placements, studs=True):
@@ -62,7 +59,7 @@ def raster(P, depth, W, H):
         gy, gx = np.meshgrid(np.arange(K2), np.arange(K2), indexing="ij")
         gx = (gx.ravel()[None, :] + 0.5).astype(np.float32)
         gy = (gy.ravel()[None, :] + 0.5).astype(np.float32)
-        chunk = max(1, 6_000_000 // (K2 * K2))
+        chunk = max(1, 1_000_000 // (K2 * K2))
         for s in range(0, len(ids), chunk):
             ii = ids[s:s + chunk]
             p = P[ii]
@@ -153,7 +150,9 @@ def render_view(V, C, PID, az, el, W, H, ss=1, bounds=None):
         zf = np.where(hit, zbuf, 0)
         zj = (np.abs(zf[a_] - zf[b_]) > 6) & hit[a_] & hit[b_]
         edge[a_] |= diff | crease | zj
-    img[edge] *= 0.22
+    dark = img.max(axis=2) < 60  # black parts get light outlines, otherwise they are one blob
+    img[edge & ~dark] *= 0.22
+    img[edge & dark] = img[edge & dark] * 0.5 + 75
     im = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).resize((W, H), Image.LANCZOS)
     return im
 
@@ -163,8 +162,10 @@ def render_sheet(ldr, out, views, W=620, H=720, cols=None, studs=True):
     cols = cols or min(len(views), 4)
     rows = (len(views) + cols - 1) // cols
     sheet = Image.new("RGB", (W * cols, H * rows), (243, 243, 243))
-    for k, (az, el) in enumerate(views):
-        sheet.paste(render_view(V, C, PID, az, el, W, H), ((k % cols) * W, (k // cols) * H))
+    with ThreadPoolExecutor(4) as pool:  # numpy releases the GIL in the heavy parts
+        ims = list(pool.map(lambda v: render_view(V, C, PID, *v, W, H), views))
+    for k, im in enumerate(ims):
+        sheet.paste(im, ((k % cols) * W, (k // cols) * H))
     sheet.save(out)
 
 

@@ -6,6 +6,7 @@ files directly and uses the part and colour tables and the LDraw geometry librar
 **no network access and no BrickLink API keys**.
 
 > Unofficial project. Not affiliated with or endorsed by the LEGO Group or BrickLink. LEGO® is a trademark of the LEGO Group.
+> The example models are non-commercial fan works; the characters and their names belong to their respective owners.
 
 ![Vision bust built by script: front, three-quarter, side and back views](docs/images/vision-bust.png)
 
@@ -58,6 +59,8 @@ Add to your MCP config (`claude_desktop_config.json`) or use `claude mcp add`:
 | `get_model_info`, `list_placements`, `get_parts_list` | Inspect a model |
 | `render_model` | Render a PNG preview from any angle |
 | `check_collisions` | Find overlapping parts |
+| `check_buildability` | Find parts that no stud or joint holds, stud clashes, overlaps of tilted parts |
+| `get_design_guide` | How official-style helmets, masks, heads and other display models are designed |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
 | `add_parts`, `update_parts`, `remove_parts` | Edit placements |
 | `create_submodel`, `add_step` | Structure the model and build steps |
@@ -69,11 +72,22 @@ Units are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU.
 
 [`skills/lego-studio-design/`](skills/lego-studio-design/SKILL.md) holds what was learned building the bust:
 how official LEGO busts are built (studs-out core, curved cladding), SNOT coordinate rules, a verified part-geometry table,
-and sculpting and process lessons. It also ships the tools that made it work:
+and sculpting and process lessons.
 
-- `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand
+For helmets, masks and heads there is a separate [helmet guide](skills/lego-studio-design/references/helmet-guide.md), based on the
+Star Wars Helmet Collection and the Marvel / DC masks: chassis, height maps, feature recipes, colour, checks and a set catalogue.
+Ask an agent to "build the head of X" and it has a workflow to follow. An MCP client without the skill can read it with the
+`get_design_guide` tool.
+
+![Two heads built by following the helmet guide: Master Chief (studded) and Deadpool (smooth)](docs/images/helmet-examples.png)
+
+The tools that come with it:
+
+- `scripts/helmet.py`: stand, core and panels; turns a solid shape into bonded plates, tiles and curved slopes
+- `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand, with mirroring and hinges
+- `scripts/check.py`: finds parts that no stud holds, stud clashes and overlaps
 - `scripts/viz.py`: a depth-buffered renderer with outlines, and a part-shape profiler
-- `examples/build_vision.py`: the full bust as a worked example
+- `examples/`: `build_chief.py`, `build_deadpool.py`, `build_recipes.py` and the full bust `build_vision.py`
 
 To use it in Claude Code, copy or link the folder into `.claude/skills/` of your project (or `~/.claude/skills/`).
 
@@ -88,4 +102,9 @@ To use it in Claude Code, copy or link the folder into `.claude/skills/` of your
 
 ## License
 
-[MIT](LICENSE)
+The code, the guides and the build scripts are under the [MIT license](LICENSE). It gives no rights to the LEGO, Marvel, Star Wars, Halo or
+other characters, names and designs that the examples and guides refer to.
+
+The dome height maps in the [helmet guide](skills/lego-studio-design/references/helmet-guide.md) were derived from LDraw models licensed under
+[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/); authors and changes are listed in its section 16. No LEGO instructions, official
+images or part geometry files are included in this repository.

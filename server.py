@@ -13,8 +13,10 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
+import sys
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -24,6 +26,7 @@ import numpy as np
 from mcp.server.fastmcp import FastMCP, Image
 from PIL import Image as PILImage, ImageDraw
 
+SKILL_DIR = Path(__file__).resolve().parent / "skills" / "lego-studio-design"
 STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", r"C:\Program Files\Studio 2.0"))
 LDRAW_DIR = STUDIO_DIR / "ldraw"
 DATA_DIR = STUDIO_DIR / "data"
@@ -40,7 +43,9 @@ mcp = FastMCP(
         "occupies y..y+24 below its origin. Use get_part_info to check a part's exact "
         "bounds before placing it, render_model to look at the result and "
         "check_collisions to catch overlaps. Placement ids are 1-based per submodel "
-        "and shift after remove_parts, so re-list before further id-based edits."
+        "and shift after remove_parts, so re-list before further id-based edits. "
+        "Before designing a helmet, mask, head or bust, or any sculpted display model, read "
+        "get_design_guide first; afterwards check_buildability tells whether every part holds."
     ),
 )
 
@@ -851,6 +856,60 @@ def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limi
                               "b": {"id": items[j][0], "part": items[j][1]},
                               "overlap_ldu": [round(float(v) + 2 * tolerance, 2) for v in ov]})
     return {"checked": len(items), "overlap_count": total, "overlaps": pairs}
+
+
+@mcp.tool()
+def check_buildability(path: str, limit: int = 20) -> dict:
+    """Check that every part is attached: studs actually seated in other parts, no floating groups.
+
+    Also finds studs pushed into plates or tiles and overlaps of tilted parts (oriented boxes). Hinges, clips, bars,
+    balls and pins count as attached when they touch. 'id' values are top-level placement ids. Slow on big models
+    (about 10 seconds for 700 parts).
+    """
+    scripts = str(SKILL_DIR / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import check as checker
+
+    r = checker.check(str(Path(path).expanduser()))
+    ids = [pid for *_, pid in Model.load(path).flat()]
+
+    def tag(i):
+        c = (r["lo"][i] + r["hi"][i]) / 2
+        return {"id": ids[i], "part": r["items"][i][0], "center": [round(float(v), 1) for v in c]}
+    out = {"buildable": checker.ok(r), "parts": r["parts"], "stud_connections": r["connections"],
+           "assumed_joints": len(r["joints"]), "missing_parts": r["missing"],
+           "floating_groups": {"count": len(r["floating"]),
+                               "examples": [[tag(i) for i in g[:5]] for g in r["floating"][:limit]]}}
+    for key in ("stud_clashes", "overlaps", "off_grid", "maybe"):
+        out[key] = {"count": len(r[key]), "examples": [[tag(i) for i in p[:2]] for p in r[key][:limit]]}
+    for key in ("open_steps", "one_stud"):
+        out[key] = {"count": len(r[key]), "examples": [tag(i) for i in r[key][:limit]]}
+    return out
+
+
+# --------------------------------------------------------------------------
+# Tools: design knowledge
+# --------------------------------------------------------------------------
+@mcp.tool()
+def get_design_guide(topic: str = "helmets", section: int = 0) -> str:
+    """How to design LEGO display models the way official sets are built. Read this before building.
+
+    topic   - "helmets": helmets, masks, cowls, heads and small busts of any character
+              "general": scripted building, SNOT coordinates, part geometry, sculpting lessons
+    section - 0 for the whole guide, or the number of one section
+    """
+    files = {"helmets": "references/helmet-guide.md", "general": "SKILL.md"}
+    if topic not in files:
+        raise ValueError(f"Unknown topic {topic!r}; use one of {sorted(files)}")
+    text = (SKILL_DIR / files[topic]).read_text(encoding="utf-8").replace("<skill>", SKILL_DIR.as_posix())
+    if section:
+        parts = re.split(r"(?m)^(?=## \d+\.? )", text)
+        hit = [p for p in parts if re.match(rf"## {section}\.? ", p)]
+        if not hit:
+            raise ValueError(f"No section {section}; the guide has {len(parts) - 1}")
+        text = hit[0]
+    return f"(files named here are in {SKILL_DIR.as_posix()})\n\n{text}"
 
 
 # --------------------------------------------------------------------------

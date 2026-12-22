@@ -142,8 +142,8 @@ CP.put("3032", CAPE, -6, 0, 0, sym=True)
 for u in (-6, -4, -2):
     for v in (0, 2):
         CP.put("15068", CAPE, u, v, 1, "-u", sym=True)
-for x in (-6, -4, -2, 0, 2, 4):
-    put("15068", CAPE, x, 3, YT, B)
+for x in (-6, -2, 2):
+    put("88930", CAPE, x, 3, YT, B)  # flat underneath; six 15068 here had nothing under their thick halves
 m.step()
 
 # ------------------------------------------------------------------ neck --
