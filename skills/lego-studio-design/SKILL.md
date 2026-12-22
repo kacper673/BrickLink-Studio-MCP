@@ -10,7 +10,7 @@ Everything here was learned by doing it wrong first.
 
 ## 1. What actually works
 
-**Do not hand-place parts through tool calls, and do not stack bricks studs-up to "sculpt".**
+**Do not compute part coordinates by hand, and do not stack bricks studs-up to "sculpt".**
 The first attempt was a studs-up brick stack with a few slopes on top. It had zero collisions and looked terrible.
 Official display sets are not built that way.
 
@@ -20,6 +20,9 @@ What works:
 2. Generate the model from a Python script that writes LDraw (`.ldr`), then convert to `.io`.
 3. Place parts with a small "frame" library so no part origin is ever computed by hand (section 4).
 4. Look at every change in a render from several angles (section 5). Iterate one feature at a time.
+
+For a small model, or a change to an existing file, the MCP tools `place_parts`, `copy_parts` and `mirror_parts` do the
+same job without a script (section 5). Do not edit a `.io` that a build script generates: the next run overwrites it.
 
 Files in this skill (paths relative to this folder):
 
@@ -92,6 +95,11 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 - **The MCP server is importable.** `from find_server import server` (in `scripts/`) gives `get_part_info`, `search_parts`, `convert_model`,
   `color_rgba`, and `_lib_geo.tris(part, studs)` for raw triangles. Calling these from a script is far faster than
   one tool call per part.
+- **Placing without a script:** `place_parts` puts a part onto a stud of another part, e.g.
+  `{"part": "15068", "on": 12, "at": [0, 2], "facing": "back"}`, and reports what holds it. `at` is the `[column, row]`
+  of the part's first corner, counted from the left front stud; `side` picks the side studs of a SNOT brick. Some parts
+  can sit a plate lower than on their main sockets, e.g. a 15068 whose *high* half is on the plate you name: `"level": -1`.
+  `mirror_parts` makes the other half of a symmetric model and swaps left/right parts such as 5093 and 5095.
 - **Renders:** the MCP tool `render_model` draws outlines on part boundaries, creases and depth jumps, and puts several
   angles in one picture: `views=[[0, 8], [32, 15], [90, 8], [150, 15]]`. From a script or the command line, the same
   renderer is `python scripts/viz.py render model.io out.png 0,8 32,15 90,8 150,15`. About 2 s per view for ~250 parts.

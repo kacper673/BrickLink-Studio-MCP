@@ -68,11 +68,24 @@ Claude Desktop (`claude_desktop_config.json`):
 | `check_collisions` | Find overlapping parts |
 | `check_connections` | Find parts that no stud holds, and studs that run into a wall |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
-| `add_parts`, `update_parts`, `remove_parts` | Edit placements |
+| `place_parts` | Put parts onto the studs of other parts; the server computes positions and says what holds them |
+| `copy_parts`, `mirror_parts` | Repeat parts in a row or circle / add their mirror image, swapping left and right parts |
+| `add_parts`, `update_parts`, `remove_parts` | Edit placements by coordinates |
 | `create_submodel`, `add_step` | Structure the model and build steps |
 | `open_in_studio` | Open the model in Studio |
 
-Units are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
+With `place_parts` an assistant names a part and a stud instead of computing coordinates:
+
+```json
+[{"part": "3001", "color": "Red"},
+ {"part": "3001", "color": "Red", "on_new": 1, "at": [2, 0]},
+ {"part": "3039", "color": "Red", "on_new": 2, "facing": "front"}]
+```
+
+This is a 2×4 brick on the ground, a second one on top of it shifted by two studs, and a slope on that, low end to the
+front. Studs on the side of a brick work the same way (`"side": "front"`).
+
+Everything else uses LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
 
 ## Agent skill: `lego-studio-design`
 

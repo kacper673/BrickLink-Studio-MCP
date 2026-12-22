@@ -23,7 +23,7 @@ import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Literal, NamedTuple
 
 import numpy as np
 from PIL import Image as PILImage, ImageDraw
@@ -47,15 +47,16 @@ STALE_ENTRIES = {"model.ldr", "model2.ldr", "modelv2.ldr", "model.lxfml", ".info
 mcp = MCPServer(
     "bricklink-studio",
     instructions=(
-        "Create and edit BrickLink Studio LEGO models (.io files). "
+        "Create and edit BrickLink Studio LEGO models (.io files). Prefer place_parts, which puts parts onto the studs "
+        "of other parts and computes the coordinates itself; add_parts takes raw coordinates. "
         "Units are LDU: stud pitch 20, plate height 8, brick height 24; Y points DOWN "
         "(a brick stacked on top of another has a SMALLER y). A part's origin is usually "
         "the centre of its top face (studs stick up 4 LDU above it), so a 2x4 brick "
         "occupies y..y+24 below its origin. Use get_part_info to check a part's exact "
         "bounds before placing it, render_model to look at the result and "
-        "check_collisions and check_connections to catch overlaps and loose parts. Placement ids are 1-based per submodel and follow "
-        "the file order: remove_parts, create_submodel and add_parts(step=...) shift them, so "
-        "re-list before further id-based edits."
+        "check_collisions and check_connections to catch overlaps and loose parts. "
+        "Placement ids are 1-based per submodel and follow the file order: remove_parts, create_submodel "
+        "and adding parts to an earlier step shift them, so re-list before further id-based edits."
     ),
 )
 
@@ -541,6 +542,8 @@ class Geo:
         self.cache: dict[tuple[str, bool], tuple[np.ndarray, np.ndarray]] = {}
         self.custom_text: dict[str, str] = {}
         self._connectors: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._undersides: dict[str, Underside] = {}
+        self._mirrors: dict[str, MirrorImage | None] = {}
         if model is not None and model.custom:
             with zipfile.ZipFile(model.path) as z:
                 for key, entry in model.custom.items():
@@ -775,9 +778,9 @@ def grips(contacts: list[Contacts]) -> bool:
 
 
 class Connections:
-    """Which parts of a model hold on to each other."""
+    """Which parts of a model hold on to each other. With 'focus' (placement ids), only links of those are found."""
 
-    def __init__(self, model: Model, sub: Sub | None = None):
+    def __init__(self, model: Model, sub: Sub | None = None, focus: set[int] | None = None):
         geo = geo_for(model)
         self.parts = [f for f in model.flat(sub) if geo.bounds(f[3]) is not None]  # (color, pos, rot, ref, id)
         n = len(self.parts)
@@ -787,6 +790,7 @@ class Connections:
         self.stud_links: list[tuple[int, int]] = []   # (part with the studs, part held by them)
         self.joint_links: list[tuple[int, int]] = []  # clip, pin, axle, hinge, ...: assumed, not verified
         self.blocked: list[tuple[int, int]] = []      # (part with the stud, part it runs into)
+        wanted = np.array([focus is None or p[4] in focus for p in self.parts], dtype=bool)
         inverse = [np.linalg.pinv(p[2]) for p in self.parts]
         sections: dict[str, dict] = {}
         contacts: dict[int, list[tuple[int, Contacts]]] = {}  # part -> the parts whose studs it touches
@@ -797,6 +801,8 @@ class Connections:
             base, axis = studs[:, 0] @ rot.T + pos, studs[:, 1] @ rot.T
             tip = base + 2 * axis
             for j in self._near(tip.min(axis=0) - 5, tip.max(axis=0) + 5, i):
+                if not (wanted[i] or wanted[j]):
+                    continue
                 _, jpos, _, jref, _ = self.parts[j]
                 local = np.stack([(base - jpos) @ inverse[j].T, axis @ inverse[j].T], axis=1)
                 inside = ((tip > self.lo[j]) & (tip < self.hi[j])).all(axis=1)
@@ -824,7 +830,7 @@ class Connections:
                 lo, hi = lo + 1, hi - 1
                 pts = (np.minimum(lo, hi) + CORNERS * np.abs(hi - lo)) @ rot.T + pos
                 for j in self._near(pts.min(axis=0), pts.max(axis=0), i):
-                    if (i, j) in linked:
+                    if (i, j) in linked or not (wanted[i] or wanted[j]):
                         continue
                     _, jpos, jrot, jref, _ = self.parts[j]
                     v = ((geo.tris(jref)[0] @ jrot.T + jpos) - pos) @ inverse[i].T
@@ -838,7 +844,7 @@ class Connections:
             lo, hi = np.array([b[0] for b in bodies]) + 1, np.array([b[1] for b in bodies]) - 1
             for i in fitted:
                 for j in np.nonzero(((lo < hi[i]) & (hi > lo[i])).all(axis=1))[0].tolist():
-                    if j != i and (i, j) not in linked:
+                    if j != i and (i, j) not in linked and (wanted[i] or wanted[j]):
                         self.joint_links.append((i, j))
                         linked |= {(i, j), (j, i)}
 
@@ -868,6 +874,186 @@ class Connections:
         """Parts outside the group that (almost) touch it, judged by bounding boxes."""
         found = {j for i in group for j in self._near(self.lo[i] - 0.5, self.hi[i] + 0.5, i)}
         return sorted(found - set(group))
+
+
+# --------------------------------------------------------------------------
+# Placing parts on studs
+# --------------------------------------------------------------------------
+class Underside(NamedTuple):
+    """Where a part sits on studs, in its own coordinates."""
+    lo: np.ndarray  # (x, z) corners of the footprint, on the stud grid
+    hi: np.ndarray
+    y: float        # height of the surface the studs start from
+    sockets: int    # studs that fit; 0 if the part does not go onto studs
+
+
+def underside(geo: Geo, ref: str) -> Underside:
+    """Find the openings for studs below a part by trying studs on every possible grid and height."""
+    key = norm_ref(ref)
+    if key not in geo._undersides:
+        geo._undersides[key] = _find_underside(geo, ref)
+    return geo._undersides[key]
+
+
+def _find_underside(geo: Geo, ref: str) -> Underside:
+    body = geo.bounds(ref, False) or geo.bounds(ref)
+    if body is None:
+        raise ValueError(f"No geometry found for {ref} in Studio's library")
+    blo, bhi = (np.asarray(b, dtype=float) for b in body)
+    tris = geo.tris(ref)[0]
+    plain = Underside(blo[[0, 2]], bhi[[0, 2]], float(bhi[1]), 0)
+    if np.prod(np.ceil((plain.hi - plain.lo) / 20)) > 300:  # baseplates and the like: slow, and flat below
+        return plain
+    flat = tris[np.ptp(tris[:, :, 1], axis=1) < 0.01]
+    area = np.abs(np.cross(flat[:, 1] - flat[:, 0], flat[:, 2] - flat[:, 0])[:, 1])
+    heights = np.round(flat[:, 0, 1], 1)
+    sections: dict = {}
+    for y in np.unique(heights)[::-1]:  # Y points down: lowest surface first
+        if y < blo[1] + 3 or area[heights == y].sum() < 30:
+            continue
+        best = None
+        for phase in ((0, 0), (0, 10), (10, 0), (10, 10)):
+            axes = [np.arange(np.floor((blo[k] - p) / 20) * 20 + p, bhi[k], 20) for k, p in zip((0, 2), phase)]
+            axes = [a[a > blo[k] + 1] for a, k in zip(axes, (0, 2))]
+            cells, contacts, blocked = [], [], 0
+            for x in axes[0]:
+                for z in axes[1]:
+                    found, hit = stud_contacts(tris, np.array([[[x, y, z], [0, -1, 0]]], dtype=float), sections)
+                    blocked += hit
+                    if found:
+                        cells.append((x, z))
+                        contacts.append(found)
+            if cells and grips(contacts) and (best is None or len(cells) - blocked > best[0]):
+                best = (len(cells) - blocked, np.array(cells))
+        if best is None:
+            continue
+        cells = best[1]
+        lo, hi = cells.min(axis=0) - 10, cells.max(axis=0) + 10
+        # Slopes and wedges are longer than their openings: cover the whole body where it ends (nearly) on the
+        # grid. Clips, handles, pins, ... that stick out are narrower or round and do not count.
+        points = tris.reshape(-1, 3)
+        for k, axis in enumerate((0, 2)):
+            for box, side, sign in ((blo, lo, -1), (bhi, hi, 1)):
+                extra = sign * (box[axis] - side[k]) / 20
+                end = np.ptp(points[np.abs(points[:, axis] - box[axis]) < 0.1], axis=0)
+                is_face = end[1] > 1 and end[2 - axis] > max(17, 0.45 * (hi[1 - k] - lo[1 - k]))
+                if round(extra) > 0 and -0.2 <= extra - round(extra) <= 0.05 and is_face:
+                    side[k] += sign * 20 * round(extra)
+        return Underside(lo, hi, float(y), len(cells))
+    return plain
+
+
+DIRECTIONS = {"up": (0, -1, 0), "down": (0, 1, 0), "front": (0, 0, -1), "back": (0, 0, 1),
+              "left": (-1, 0, 0), "right": (1, 0, 0)}
+
+
+class Surface(NamedTuple):
+    """Something to build on. Columns run along u and rows along v, counted from 'corner'; studs point along n."""
+    corner: np.ndarray
+    u: np.ndarray
+    v: np.ndarray
+    n: np.ndarray
+
+
+GROUND = Surface(np.zeros(3), np.array([1.0, 0, 0]), np.array([0, 0, 1.0]), np.array([0, -1.0, 0]))
+
+
+def stud_surface(model: Model, sub: Sub, pid: int, side: str | None) -> Surface:
+    """The studs on one side of placement 'pid' (the topmost layer of them) as a surface."""
+    geo = geo_for(model)
+    found = []  # (base, direction, rotation of the part)
+    for _, pos, rot, ref, owner in model.flat(sub):
+        if owner == pid:
+            found += [(rot @ base + pos, rot @ axis, rot) for base, axis in geo.connectors(ref)[0]]
+    if not found:
+        raise ValueError(f"Placement {pid} has no studs to build on")
+    sides = {name for name, d in DIRECTIONS.items() if any(np.dot(f[1], d) > 0.7 for f in found)}
+    if side is None:
+        side = "up" if "up" in sides or len(sides) != 1 else next(iter(sides))
+    if side not in sides:
+        raise ValueError(f"Placement {pid} has no studs on its {side!r} side, only on: {sorted(sides)}")
+    n, rot = max(((f[1], f[2]) for f in found), key=lambda f: np.dot(f[0], DIRECTIONS[side]))
+    n = n / np.linalg.norm(n)
+    bases = np.array([f[0] for f in found if np.dot(f[1], n) > 0.999])
+    bases = bases[bases @ n > (bases @ n).max() - 0.5]
+    # rows and columns follow the part's own axes, named after the nearest world directions
+    want_u = (0, 0, 1) if side in ("left", "right") else (1, 0, 0)
+    want_v = (0, 0, 1) if side in ("up", "down") else (0, -1, 0)
+    axes = [s * rot[:, k] / np.linalg.norm(rot[:, k]) for k in range(3) for s in (1, -1)]
+    axes = [a for a in axes if abs(a @ n) < 0.1]
+    u = max(axes, key=lambda a: a @ want_u)
+    v = max((a for a in axes if abs(a @ u) < 0.1), key=lambda a: a @ want_v)
+    corner = u * ((bases @ u).min() - 10) + v * ((bases @ v).min() - 10) + n * (bases[0] @ n)
+    return Surface(corner, u, v, n)
+
+
+def place_on(surface: Surface, under: Underside, column: float, row: float, facing: str | None,
+             level: float) -> tuple[np.ndarray, np.ndarray]:
+    """Position and rotation that put a part's footprint on a surface with its first corner at (column, row)."""
+    _, u, v, n = surface
+    f = -v
+    if facing is not None:
+        f = max((u, -u, v, -v), key=lambda a: np.dot(a, DIRECTIONS[facing]))
+        if np.dot(f, DIRECTIONS[facing]) < 0.5:
+            raise ValueError(f"facing {facing!r} points into or away from the surface; use a direction along it")
+    rot = np.column_stack([np.cross(n, f), -n, -f])  # the part's front, local -Z, points along f
+    corners = np.array([[x, under.y, z] for x in (under.lo[0], under.hi[0]) for z in (under.lo[1], under.hi[1])]) @ rot.T
+    pos = (surface.corner + u * (20 * column - (corners @ u).min()) + v * (20 * row - (corners @ v).min())
+           + n * (8 * level - corners[0] @ n))
+    return np.round(pos, 4) + 0.0, np.round(rot, 6) + 0.0
+
+
+class MirrorImage(NamedTuple):
+    """How to build the mirror image of a part: x = flip @ (x' - centre2) + centre maps part 'ref' onto the original."""
+    ref: str
+    flip: np.ndarray
+    centre: np.ndarray
+    centre2: np.ndarray
+
+
+FLIPS = [np.array(f, dtype=float) for f in (((-1, 0, 0), (0, 1, 0), (0, 0, 1)), ((1, 0, 0), (0, 1, 0), (0, 0, -1)),
+                                            ((0, 0, 1), (0, 1, 0), (1, 0, 0)), ((0, 0, -1), (0, 1, 0), (-1, 0, 0)))]
+
+
+def mirror_image(geo: Geo, ref: str) -> MirrorImage | None:
+    """The part itself if it is symmetric, else its left/right counterpart, else None."""
+    key = norm_ref(ref)
+    if key in geo._mirrors:
+        return geo._mirrors[key]
+
+    def shape(r):
+        b = geo.bounds(r)
+        if b is None:
+            return None
+        centre = (np.asarray(b[0], dtype=float) + b[1]) / 2
+        tris, colors = geo.tris(r)
+        points = np.column_stack([tris.reshape(-1, 3) - centre, np.repeat(colors, 3)])  # colours: prints count too
+        return centre, np.unique(np.round(points, 1), axis=0)
+
+    def covers(a, b):  # nearly every point of a has a point of b next to it
+        a = a[np.linspace(0, len(a) - 1, min(len(a), 400)).astype(int)]
+        near = [(np.abs(b - p).max(axis=1) < 0.6).any() for p in a]
+        return np.mean(near) > 0.97
+
+    result = None
+    own = shape(ref)
+    if own is not None:
+        load_parts()
+        text = _parts_by_ldraw.get(key, {}).get("description", "")
+        swapped = re.sub(r"\b(left|right)\b", lambda m: {"left": "right", "right": "left", "Left": "Right", "Right": "Left"}
+                         .get(m[0], m[0]), text, flags=re.IGNORECASE)
+        others = [p["ldraw"] for p in load_parts() if p["description"] == swapped] if swapped != text else []
+        for other in [ref] + others:
+            image = shape(other)
+            for flip in FLIPS if image else ():
+                flipped = np.column_stack([own[1][:, :3] @ flip.T, own[1][:, 3]])
+                if covers(flipped, image[1]) and covers(image[1], flipped):
+                    result = MirrorImage(other, flip, own[0], image[0])
+                    break
+            if result:
+                break
+    geo._mirrors[key] = result
+    return result
 
 
 def missing_geometry(model: Model, sub: Sub | None = None) -> dict[str, int]:
@@ -1280,17 +1466,39 @@ def _is_step(line: str) -> bool:
     return line.split()[:2] == ["0", "STEP"]
 
 
+def _insert(sub: Sub, lines: list[str], step: int | None, new_step: bool) -> int:
+    """Insert placement lines as described in add_parts; returns the line number of the first."""
+    if step is not None and new_step:
+        raise ValueError("Give either step or new_step, not both")
+    ps = sub.placements()
+    if step is not None:
+        ps = [p for p in ps if p.step == step]
+        if not ps:
+            raise ValueError(f"Step {step} has no parts; the model has {sub.step_count()} steps")
+        at = ps[-1].line + 1
+        sub.lines[at:at] = lines
+        return at
+    # Studio starts the first step with a STEP line too; never leave a step empty
+    in_step = any(_is_step(ln) for ln in sub.lines[ps[-1].line + 1 if ps else 0:])
+    if not in_step and (new_step or not ps):
+        sub.lines.append("0 STEP")
+    sub.lines.extend(lines)
+    return len(sub.lines) - len(lines)
+
+
+def _added(sub: Sub, at: int, count: int) -> list[Placement]:
+    return [p for p in sub.placements() if at <= p.line < at + count]
+
+
 @tool
 def add_parts(path: str, parts: list[PartSpec], submodel: str = "", step: int | None = None,
               new_step: bool = False) -> dict:
-    """Add parts to a model.
+    """Add parts to a model at raw coordinates. To build on other parts, use place_parts instead.
 
     Parts go at the end of the model, at the end of building step 'step', or into a fresh step when
     new_step is true. Returns the ids given to the new placements; with 'step', the ids of all
     placements in later steps shift up.
     """
-    if step is not None and new_step:
-        raise ValueError("Give either step or new_step, not both")
     specs = [PartSpec.model_validate(p) for p in parts]  # plain dicts when called from Python
     m = Model.load(path)
     sub = m.sub(submodel)
@@ -1300,24 +1508,208 @@ def add_parts(path: str, parts: list[PartSpec], submodel: str = "", step: int | 
         default = 71 if m.sub_by_ref(ref) is None else 16
         color = valid_color(default if spec.color is None else spec.color)
         lines.append(fmt_line(color, spec.position(), spec.rotation(), ref))
-    ps = sub.placements()
-    if step is not None:
-        ps = [p for p in ps if p.step == step]
-        if not ps:
-            raise ValueError(f"Step {step} has no parts; the model has {sub.step_count()} steps")
-        at = ps[-1].line + 1
-        sub.lines[at:at] = lines
-    else:
-        # Studio starts the first step with a STEP line too; never leave a step empty
-        in_step = any(_is_step(ln) for ln in sub.lines[ps[-1].line + 1 if ps else 0:])
-        if not in_step and (new_step or not ps):
-            sub.lines.append("0 STEP")
-        sub.lines.extend(lines)
-        at = len(sub.lines) - len(lines)
+    at = _insert(sub, lines, step, new_step)
     m.save()
-    new = [p for p in sub.placements() if at <= p.line < at + len(lines)]
+    new = _added(sub, at, len(lines))
     return {"added": len(lines), "ids": [p.id for p in new], "step": new[0].step if new else None,
             "total_parts": m.total_parts()}
+
+
+Direction = Literal["up", "down", "front", "back", "left", "right"]
+
+
+class PlaceSpec(BaseModel):
+    """A part to put onto the studs of another part, or on the ground."""
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    part: str = Field(description='LDraw id (e.g. "3001") or BrickLink number; not a submodel')
+    color: int | str = Field(71, description="LDraw colour code or colour name")
+    on: int | None = Field(None, description="Id of the placement (a part or a submodel) whose studs to build on")
+    on_new: int | None = Field(None, description="Instead of on: build on an earlier part of this call, 1 = the first")
+    at: Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)] = Field(
+        [0, 0], description="[column, row] of the stud under the first corner of the part. [0, 0] is the left front stud "
+                            "(on a vertical side: left bottom, or front bottom on the left and right sides). May be "
+                            "negative to overhang, or end in .5 for jumpers. Without on: studs from the origin")
+    facing: Direction | None = Field(
+        None, description="Where the part's front points: the low end of a slope, the side studs of a SNOT brick. Long "
+                          "parts run across it: left-right when facing front or back, front-back when facing left or "
+                          "right. Default front; down on vertical sides")
+    side: Direction | None = Field(None, description="Which studs of the other part to use; default up, or the only side")
+    level: FiniteFloat = Field(0, description="Plates above the studs' surface, e.g. to bridge from another part")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.on is not None and self.on_new is not None:
+            raise ValueError("give either on or on_new, not both")
+        if self.side is not None and self.on is None and self.on_new is None:
+            raise ValueError("side needs on or on_new")
+        return self
+
+
+def _new_parts_report(m: Model, sub: Sub, new: list[Placement]) -> dict:
+    """What was placed, what holds it and what looks wrong."""
+    ids = {p.id for p in new}
+    con = Connections(m, sub, ids)
+    geo = geo_for(m)
+    owner = [p[4] for p in con.parts]
+    held: dict[int, set[int]] = {i: set() for i in ids}
+    for i, j in con.stud_links + con.joint_links:
+        if owner[i] != owner[j]:
+            held.get(owner[i], set()).add(owner[j])
+            held.get(owner[j], set()).add(owner[i])
+    warnings = [f"{owner[j]}: a stud of {owner[i]} runs into its wall" for i, j in con.blocked]
+    ground = con.hi[:, 1].max(initial=-np.inf) - 0.5
+    standing = {owner[k] for k in np.nonzero(con.hi[:, 1] > ground)[0]}  # the lowest parts need nothing to hold them
+    alone = [i for i in sorted(ids) if not held[i] and i not in standing]
+    if alone:
+        warnings.append(f"not attached to anything: {alone}")
+    boxes = [world_aabb(geo, p[3], p[1], p[2], False) for p in con.parts]
+    known = [k for k, b in enumerate(boxes) if b is not None]
+    lo = np.array([boxes[k][0] for k in known]).reshape(-1, 3) + 0.5
+    hi = np.array([boxes[k][1] for k in known]).reshape(-1, 3) - 0.5
+    overlaps = set()
+    for a, k in enumerate(known):
+        if owner[k] in ids:
+            for b in np.nonzero(((lo < hi[a]) & (hi > lo[a])).all(axis=1))[0]:
+                if owner[known[b]] != owner[k]:
+                    overlaps.add(tuple(sorted((owner[k], owner[known[b]]))))
+    if overlaps:
+        warnings.append("bounding boxes overlap (may be fine for slopes and hollow parts): "
+                        + ", ".join(f"{a} and {b}" for a, b in sorted(overlaps)[:20]))
+    placed = [{**{k: v for k, v in p.as_dict().items() if k in ("id", "part", "pos", "rot")},
+               "attached_to": sorted(held[p.id])} for p in new]
+    return {"ids": [p.id for p in new], "step": new[0].step if new else None, "placements": placed[:100],
+            "warnings": warnings, "total_parts": m.total_parts()}
+
+
+@tool
+def place_parts(path: str, parts: list[PlaceSpec], submodel: str = "", step: int | None = None,
+                new_step: bool = False) -> dict:
+    """Put parts onto the studs of other parts; positions and rotations are computed from the real part shapes.
+
+    Name the part to build on ('on', or 'on_new' for one placed earlier in the same call) and the stud ('at') that the
+    part's first corner covers. Without 'on' the part stands on the ground (y = 0), with 'at' in studs from the origin.
+    Example, two bricks in running bond with a slope on top that is low at the front:
+    [{"part": "3001"}, {"part": "3001", "on_new": 1, "at": [2, 0]}, {"part": "3039", "on_new": 2, "facing": "front"}]
+    Studs on the side of a part work the same way: {"part": "3024", "on": 7, "side": "front"}.
+    Returns the new placements, the ids each one is attached to, and warnings about parts that nothing holds, studs
+    that run into a wall and overlaps. step and new_step work as in add_parts.
+    """
+    specs = [PlaceSpec.model_validate(p) for p in parts]
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    geo = geo_for(m)
+    scratch = Sub(sub.name, list(sub.lines))  # new parts are appended here, so that later ones can build on them
+    count = len(sub.placements())
+    lines: list[str] = []
+    for n, spec in enumerate(specs, 1):
+        try:
+            if m.sub_by_ref(spec.part) is not None:
+                raise ValueError(f"{spec.part!r} is a submodel; use add_parts to place it")
+            ref = check_ref(m, spec.part, sub)
+            surface = GROUND
+            if spec.on is not None:
+                _select(sub, [spec.on])
+                surface = stud_surface(m, scratch, spec.on, spec.side)
+            elif spec.on_new is not None:
+                if not 1 <= spec.on_new < n:
+                    raise ValueError(f"on_new must be the number of an earlier part, 1 to {n - 1}")
+                surface = stud_surface(m, scratch, count + spec.on_new, spec.side)
+            pos, rot = place_on(surface, underside(geo, ref), *spec.at, spec.facing, spec.level)
+            lines.append(fmt_line(valid_color(spec.color), pos, rot, ref))
+            scratch.lines.append(lines[-1])
+        except ValueError as e:
+            raise ValueError(f"parts[{n}] ({spec.part}): {e}") from e
+    at = _insert(sub, lines, step, new_step)
+    m.save()
+    return _new_parts_report(m, sub, _added(sub, at, len(lines)))
+
+
+@tool
+def copy_parts(path: str, ids: list[int], count: int = 1, move: list[float] | None = None,
+               rotate: list[float] | None = None, pivot: list[float] | None = None, submodel: str = "",
+               new_step: bool = False) -> dict:
+    """Repeat placements in a row or a circle: each copy is moved and rotated once more than the one before.
+
+    count  - number of copies to add
+    move   - [dx, dy, dz] between copies, in LDU (20 per stud, 8 per plate, 24 per brick; -y is up)
+    rotate - [rx, ry, rz] degrees between copies, about 'pivot' (default [0, 0, 0]); e.g. [0, 90, 0] with count 3
+             repeats something on all four sides
+    Returns the same report as place_parts.
+    """
+    if not 1 <= count <= 500:
+        raise ValueError("count must be 1 to 500")
+    if not move and not rotate:
+        raise ValueError("Give move and/or rotate, or the copies would all be in the same place")
+    if pivot and not rotate:
+        raise ValueError("pivot only has a meaning together with rotate")
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    shift = vec3("move", move) if move else np.zeros(3)
+    centre = vec3("pivot", pivot) if pivot else np.zeros(3)
+    turn = rot_xyz(*vec3("rotate", rotate)) if rotate else np.eye(3)
+    current = [(p, np.array(p.pos, dtype=float), p.rot) for p in sorted(_select(sub, ids), key=lambda p: p.line)]
+    lines = []
+    for _ in range(count):
+        current = [(p, turn @ (pos - centre) + centre + shift, turn @ rot) for p, pos, rot in current]
+        lines += [fmt_line(p.color, pos, rot, p.ref) for p, pos, rot in current]
+    at = _insert(sub, lines, None, new_step)
+    m.save()
+    return _new_parts_report(m, sub, _added(sub, at, len(lines)))
+
+
+@tool
+def mirror_parts(path: str, ids: list[int], axis: Literal["x", "z"] = "x", at: float = 0, submodel: str = "",
+                 new_step: bool = False) -> dict:
+    """Add the mirror image of placements on the other side of a vertical plane.
+
+    axis "x" mirrors left-right about the plane x = at, "z" front-back about z = at (LDU). Parts that are not
+    symmetric are replaced by their left/right counterpart. Parts whose image is already there (those in the
+    middle) are skipped. Fails without changing anything if a part has no mirror image, e.g. printed ones.
+    Returns the same report as place_parts, and the skipped ids.
+    """
+    if not math.isfinite(at):
+        raise ValueError("at must be a finite number")
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    geo = geo_for(m)
+    k = {"x": 0, "z": 2}[axis]
+    world = np.eye(3)
+    world[k, k] = -1
+    offset = np.zeros(3)
+    offset[k] = 2 * at
+
+    def spot(ref, pos, rot):
+        """Identifies a part by what it looks like in place: a symmetric part can be turned without a difference."""
+        box = world_aabb(geo, ref, pos, rot, True)
+        return (norm_ref(ref), *(np.round(np.concatenate(box)) + 0.0)) if box is not None else None
+
+    taken = {spot(p.ref, p.pos, p.rot) for p in sub.placements() if m.sub_by_ref(p.ref) is None}
+    lines, skipped, impossible = [], [], []
+    for p in sorted(_select(sub, ids), key=lambda p: p.line):
+        image = mirror_image(geo, p.ref) if m.sub_by_ref(p.ref) is None else None
+        if image is None:
+            impossible.append(f"{p.id} ({p.ref})")
+            continue
+        rot = world @ p.rot @ image.flip
+        pos = world @ (np.array(p.pos) + p.rot @ image.centre) + offset - rot @ image.centre2
+        if spot(image.ref, pos, rot) in taken:
+            skipped.append(p.id)
+        else:
+            lines.append(fmt_line(p.color, np.round(pos, 4) + 0.0, np.round(rot, 6) + 0.0, image.ref))
+    if impossible:
+        raise ValueError(f"No mirror image exists for {', '.join(impossible)}; leave them out and place them by hand"
+                         " (mirror the contents of a submodel inside it)")
+    if not lines:
+        return {"ids": [], "step": None, "placements": [], "warnings": [], "total_parts": m.total_parts(), "skipped": skipped}
+    at_line = _insert(sub, lines, None, new_step)
+    m.save()
+    return {**_new_parts_report(m, sub, _added(sub, at_line, len(lines))), "skipped": skipped}
 
 
 def _select(sub: Sub, ids: list[int]) -> list[Placement]:

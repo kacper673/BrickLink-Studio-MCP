@@ -25,7 +25,13 @@ def _walls(x0, x1, z0, z1, y0, y1) -> str:
                    for (a, b), (c_, d) in zip(c, c[1:] + c[:1]))
 
 
+def _rim(x0, x1, z0, z1, y, color=16) -> str:
+    """A horizontal face."""
+    return f"4 {color} {x0} {y} {z0} {x1} {y} {z0} {x1} {y} {z1} {x0} {y} {z1}\n"
+
+
 IDENTITY = "1 0 0 0 1 0 0 0 1"
+CAP = _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24) + _rim(-10, 10, 6, 10, 24)
 GEOMETRY = {
     "p/stud.dat": "0 Stud\n" + "".join(
         "4 16 " + " ".join(f"{6 * math.cos(a):.4f} {y} {6 * math.sin(a):.4f}" for a, y in ((a, 0), (b, 0), (b, -4), (a, -4))) + "\n"
@@ -36,9 +42,18 @@ GEOMETRY = {
     "parts/ramp.dat": "0 Ramp\n4 16 -50 -50 -50 50 -50 -50 50 50 50 -50 50 50\n",
     "p/clip1.dat": "0 Clip\n" + _walls(-6, 6, -6, 6, 0, 8),
     # a 1 x 1 brick: hollow below, one stud
-    "parts/cup.dat": f"0 Cup\n1 16 0 0 0 {IDENTITY} stud.dat\n" + _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24),
+    "parts/cup.dat": f"0 Cup\n1 16 0 0 0 {IDENTITY} stud.dat\n" + CAP,
     # the same without a stud
-    "parts/cap.dat": "0 Cap\n" + _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24),
+    "parts/cap.dat": "0 Cap\n" + CAP,
+    # a 1 x 2 brick
+    "parts/duo.dat": "0 Duo\n" + "".join(f"1 16 {x} 0 0 {IDENTITY} stud.dat\n" + _walls(x - 6, x + 6, -6, 6, 4, 24)
+                                         for x in (-10, 10)) + _walls(-20, 20, -10, 10, 0, 24) + _rim(-20, 20, 6, 10, 24),
+    # a 1 x 1 brick with a second stud on its front
+    "parts/side.dat": f"0 Side\n1 16 0 0 0 {IDENTITY} stud.dat\n1 16 0 10 -10 1 0 0 0 0 -1 0 1 0 stud.dat\n" + CAP,
+    # a cap with a bump on the front, near one corner, and its mirror image; and a cap with a print like that
+    "parts/nose_l.dat": "0 Nose Left\n" + CAP + _walls(-10, -5, -14, -10, 0, 8),
+    "parts/nose_r.dat": "0 Nose Right\n" + CAP + _walls(5, 10, -14, -10, 0, 8),
+    "parts/print.dat": "0 Print\n" + CAP + _rim(-10, 10, -10, 10, 0) + _rim(-10, -5, -10, 0, 0, 4),
     # two studs wide, a middle bar and one long wall: each stud is touched on two adjacent sides only
     "parts/bridge.dat": "0 Bridge\n" + _walls(-4, 4, -6, 6, 0, 8) + _walls(-20, 20, 6, 10, 0, 8),
     "parts/clipper.dat": f"0 Clipper\n1 16 20 0 0 {IDENTITY} clip1.dat\n" + _walls(-10, 10, -10, 10, 0, 8),
@@ -53,12 +68,15 @@ def _make_studio(root: Path) -> None:
     (root / "ldraw" / "p").mkdir()
     for name, text in GEOMETRY.items():
         (root / "ldraw" / name).write_text(text, encoding="utf-8")
-    part = [""] * 16
-    part[2], part[4], part[6] = "3005", "3005.dat", "Brick 1 x 1"
+    parts = []
+    for number, name in ("3005", "Brick 1 x 1"), ("nose_l", "Nose Left"), ("nose_r", "Nose Right"):
+        part = [""] * 16
+        part[2], part[4], part[6] = number, f"{number}.dat", name
+        parts.append("\t".join(part))
     color = [""] * 13
     color[1], color[2], color[4], color[8], color[12] = "86", "71", "Light Bluish Gray", "#A0A5A9", "o"
-    for name, row in (("StudioPartDefinition2.txt", part), ("StudioColorDefinition.txt", color)):
-        (root / "data" / name).write_text("header\n" + "\t".join(row) + "\n", encoding="utf-8")
+    for name, rows in (("StudioPartDefinition2.txt", parts), ("StudioColorDefinition.txt", ["\t".join(color)])):
+        (root / "data" / name).write_text("\n".join(["header", *rows, ""]), encoding="utf-8")
     (root / "ldraw" / "parts" / "3005.dat").write_text(
         "4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10\n4 16 -10 24 -10 10 24 -10 10 24 10 -10 24 10\n", encoding="utf-8")
 
@@ -99,7 +117,7 @@ class ServerTest(unittest.TestCase):
     # ---- mcp SDK ----------------------------------------------------------
     def test_tools_are_registered_with_their_parameters(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 20)
         schema = tools["add_parts"].model_dump(by_alias=True)["inputSchema"]
         self.assertEqual(set(schema["properties"]), {"path", "parts", "submodel", "step", "new_step"})
         self.assertEqual(set(schema["required"]), {"path", "parts"})
@@ -422,6 +440,132 @@ class ServerTest(unittest.TestCase):
         path.write_text(f"0 x\n1 71 0 0 0 {IDENTITY} nope.dat\n", encoding="utf-8")
         r = server.check_connections(str(path))
         self.assertEqual((r["checked"], r["missing_geometry"]), (0, {"nope.dat": 1}))
+
+    # ---- placing on studs -------------------------------------------------
+    def place(self, *parts, **kwargs):
+        if not self.path.exists():
+            self.model()
+        r = server.place_parts(str(self.path), list(parts), **kwargs)
+        return r, [p["pos"] for p in r["placements"]]
+
+    def test_parts_are_placed_on_studs(self):
+        r, pos = self.place({"part": "duo"}, {"part": "cup", "on_new": 1, "at": [1, 0]}, {"part": "cap", "on_new": 2})
+        self.assertEqual(pos, [[20, -24, 10], [30, -48, 10], [30, -72, 10]])
+        self.assertEqual([p["attached_to"] for p in r["placements"]], [[2], [1, 3], [2]])
+        self.assertEqual((r["warnings"], r["total_parts"]), ([], 3))
+        r, pos = self.place({"part": "cap", "on": 1})  # a later call, on a part that is in the file
+        self.assertEqual((pos, r["ids"], r["placements"][0]["attached_to"]), ([[10, -48, 10]], [4], [1]))
+        self.assertTrue(server.check_connections(str(self.path))["connected"])
+
+    def test_facing_turns_the_part_but_keeps_its_corner(self):
+        front = {"front": (0, 0, -1), "back": (0, 0, 1), "left": (-1, 0, 0), "right": (1, 0, 0)}
+        for facing, pos in (("front", [20, -24, 10]), ("back", [20, -24, 10]), ("left", [10, -24, 20]), ("right", [10, -24, 20])):
+            with self.subTest(facing):
+                _, got = self.place({"part": "duo", "facing": facing})
+                self.assertEqual(got, [pos])
+                rot = server.Model.load(str(self.path)).subs[0].placements()[0].rot
+                self.assertEqual(tuple(rot @ [0, 0, -1]), front[facing])
+                self.assertAlmostEqual(server.np.linalg.det(rot), 1)
+                self.path.unlink()
+
+    def test_placing_on_side_studs(self):
+        r, pos = self.place({"part": "side"}, {"part": "cap", "on_new": 1, "side": "front"}, {"part": "cap", "on_new": 1})
+        self.assertEqual(pos, [[10, -24, 10], [10, -14, -24], [10, -48, 10]])
+        self.assertEqual((r["placements"][0]["attached_to"], r["warnings"]), ([2, 3], []))
+
+    def test_placing_follows_a_rotated_part_and_works_on_submodels(self):
+        path = self.model()
+        server.add_parts(path, [{"part": "duo", "pos": [100, 0, 0], "ry": 30}])
+        r, pos = self.place({"part": "cap", "on": 1, "at": [1, 0]})
+        want = server.rot_xyz(0, 30, 0) @ [10, -24, 0] + [100, 0, 0]
+        for a, b in zip(pos[0], want):
+            self.assertAlmostEqual(a, b, places=3)
+        self.assertEqual(r["placements"][0]["attached_to"], [1])
+        server.create_submodel(path, "g")
+        server.add_parts(path, [{"part": "cup"}], submodel="g")
+        server.add_parts(path, [{"part": "g", "pos": [300, 0, 0]}])
+        r, pos = self.place({"part": "cap", "on": 3})
+        self.assertEqual((pos, r["placements"][0]["attached_to"]), ([[300, -24, 0]], [3]))
+
+    def test_bad_positions_are_reported(self):
+        r, _ = self.place({"part": "cup"}, {"part": "cap", "on_new": 1, "at": [5, 0]})
+        self.assertIn("not attached to anything: [2]", r["warnings"])
+        r, _ = self.place({"part": "cap", "on": 1, "at": [0.5, 0]})
+        self.assertIn("3: a stud of 1 runs into its wall", r["warnings"])
+        r, _ = self.place({"part": "cap", "on": 1, "level": -1})
+        self.assertTrue(any("overlap" in w and "1 and 4" in w for w in r["warnings"]), r["warnings"])
+
+    def test_bad_place_requests_change_nothing(self):
+        path = self.model()
+        server.create_submodel(path, "g")
+        self.place({"part": "side"}, {"part": "cap", "at": [3, 0]})
+        before = self.path.read_bytes()
+        for message, spec in (
+            ("No placement with id", {"part": "cap", "on": 9}),
+            ("no studs to build on", {"part": "cap", "on": 2}),
+            ("no studs on its 'left' side", {"part": "cap", "on": 1, "side": "left"}),
+            ("points into or away", {"part": "cap", "on": 1, "facing": "up"}),
+            ("either on or on_new", {"part": "cap", "on": 1, "on_new": 1}),
+            ("on_new must be", {"part": "cap", "on_new": 2}),
+            ("side needs", {"part": "cap", "side": "front"}),
+            ("Unknown part", {"part": "zzz"}),
+            ("is a submodel", {"part": "g"}),
+            ("at", {"part": "cap", "at": [1]}),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.place({"part": "cup"}, spec)
+            self.assertEqual(self.path.read_bytes(), before)
+
+    def test_placing_into_an_earlier_step(self):
+        self.place({"part": "cup"})
+        self.place({"part": "cup", "at": [3, 0]}, new_step=True)
+        r, _ = self.place({"part": "cap", "on": 2}, {"part": "cap", "on": 1}, step=1)
+        self.assertEqual((r["ids"], r["step"]), ([2, 3], 1))
+        self.assertEqual([p["attached_to"] for p in r["placements"]], [[4], [1]])
+
+    def test_copies_in_a_row_and_in_a_circle(self):
+        path = self.model()
+        self.place({"part": "cup"})
+        r = server.copy_parts(path, [1], count=2, move=[0, -24, 0])
+        self.assertEqual([p["pos"] for p in r["placements"]], [[10, -48, 10], [10, -72, 10]])
+        self.assertEqual([p["attached_to"] for p in r["placements"]], [[1, 3], [2]])
+        r = server.copy_parts(path, [1], count=3, rotate=[0, 90, 0], pivot=[50, 0, 50])
+        self.assertEqual({tuple(p["pos"]) for p in r["placements"]}, {(10, -24, 90), (90, -24, 90), (90, -24, 10)})
+        for kwargs in ({}, {"count": 0, "move": [1, 0, 0]}, {"move": [1, 0, 0], "pivot": [0, 0, 0]}):
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                server.copy_parts(path, [1], **kwargs)
+
+    def test_mirror_swaps_left_and_right_parts(self):
+        path = self.model()
+        self.place({"part": "cup", "at": [1, 0]}, {"part": "nose_l", "on_new": 1})
+        r = server.mirror_parts(path, [1, 2])
+        self.assertEqual([(p["part"], p["pos"], p["attached_to"]) for p in r["placements"]],
+                         [("cup.dat", [-30, -24, 10], [4]), ("nose_r.dat", [-30, -48, 10], [3])])
+        for axis in "xz":  # the geometry really is the mirror image, for any rotation
+            with self.subTest(axis):
+                server.update_parts(path, [2], rotate=[20, 30, 40])
+                new = server.mirror_parts(path, [2], axis=axis, at=7)["ids"][0]
+                a, b = (server.np.array(server.world_aabb(server._lib_geo, p.ref, p.pos, p.rot, True))
+                        for p in server.Model.load(path).subs[0].placements() if p.id in (2, new))
+                k = "xyz".index(axis)
+                a[:, k] = 14 - a[::-1, k]
+                server.np.testing.assert_allclose(a, b, atol=0.01)
+
+    def test_mirror_skips_what_is_already_there(self):
+        path = self.model()
+        self.place({"part": "duo", "at": [-1, 0]}, {"part": "cap", "on_new": 1})
+        r = server.mirror_parts(path, [1, 2])
+        self.assertEqual((r["skipped"], [p["pos"] for p in r["placements"]]), ([1], [[10, -48, 10]]))
+        r = server.mirror_parts(path, [1, 2, 3])
+        self.assertEqual((r["skipped"], r["ids"], r["total_parts"]), ([1, 2, 3], [], 3))
+
+    def test_mirror_refuses_parts_without_a_mirror_image(self):
+        path = self.model()
+        self.place({"part": "cup"}, {"part": "print", "on_new": 1})
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, r"No mirror image exists for 2 \(print.dat\)"):
+            server.mirror_parts(path, [1, 2])
+        self.assertEqual(self.path.read_bytes(), before)
 
     # ---- steps and names --------------------------------------------------
     def steps(self, path):
