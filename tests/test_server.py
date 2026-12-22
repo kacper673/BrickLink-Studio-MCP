@@ -132,7 +132,7 @@ class ServerTest(unittest.TestCase):
 
     def test_tools_are_registered_with_their_parameters(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(len(tools), 26)
+        self.assertEqual(len(tools), 27)
         schema = tools["add_parts"].model_dump(by_alias=True)["inputSchema"]
         self.assertEqual(set(schema["properties"]), {"path", "parts", "submodel", "step", "new_step"})
         self.assertEqual(set(schema["required"]), {"path", "parts"})
