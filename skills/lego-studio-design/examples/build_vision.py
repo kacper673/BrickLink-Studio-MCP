@@ -2,7 +2,7 @@
 studs-out cores for head and torso, every visible face clad in curved slopes and tiles,
 a 4x4 brick pedestal on a turntable.
 
-    python build_vision.py            -> Vision_Bust.ldr, collision report
+    python build_vision.py            -> Vision_Bust.ldr, collision and connection report
     python build_vision.py --io       -> also Vision_Bust.io
 """
 import os
@@ -143,6 +143,8 @@ CP.put("3032", CAPE, -6, 0, 0, sym=True)
 for u in (-6, -4, -2):
     for v in (0, 2):
         CP.put("15068", CAPE, u, v, 1, "-u", sym=True)
+put("3460", CAPE, -6, 3, YT)                         # fills the recess under the high half of the 15068s,
+put("3710", CAPE, 2, 3, YT)                          # which sits one plate above their low half
 for x in (-6, -4, -2, 0, 2, 4):
     put("15068", CAPE, x, 3, YT, B)
 m.step()
@@ -290,5 +292,9 @@ if __name__ == "__main__":
     for i, j, a, b in hits[:60]:
         pa, pb = m.parts[i][1], m.parts[j][1]
         print(f"  {a}@({pa[0]:.0f},{-pa[1]:.0f},{pa[2]:.0f})  x  {b}@({pb[0]:.0f},{-pb[1]:.0f},{pb[2]:.0f})")
+    con = server.check_connections(str(ldr))
+    print("loose groups:", con["loose_group_count"], "  blocked studs:", con["blocked_stud_count"])
+    for g in con["loose_groups"]:
+        print(f"  {g['status']}: " + ", ".join(f"{q['part']}@{q['pos']}" for q in g["parts"]))
     if "--io" in sys.argv:
         print(server.convert_model(str(ldr), str(io), overwrite=True))

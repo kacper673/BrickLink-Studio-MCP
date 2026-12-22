@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -49,7 +50,7 @@ mcp = MCPServer(
         "the centre of its top face (studs stick up 4 LDU above it), so a 2x4 brick "
         "occupies y..y+24 below its origin. Use get_part_info to check a part's exact "
         "bounds before placing it, render_model to look at the result and "
-        "check_collisions to catch overlaps. Placement ids are 1-based per submodel and follow "
+        "check_collisions and check_connections to catch overlaps and loose parts. Placement ids are 1-based per submodel and follow "
         "the file order: remove_parts, create_submodel and add_parts(step=...) shift them, so "
         "re-list before further id-based edits."
     ),
@@ -521,6 +522,12 @@ def new_sub_header(name: str, title: str, author: str = "") -> list[str]:
 # --------------------------------------------------------------------------
 # Geometry (bounds, collisions, rendering)
 # --------------------------------------------------------------------------
+# LDraw primitives for a stud that sticks out of a part. The others (stud3, stud4, stud8, ...) are underside tubes.
+STUD_PRIMITIVE = re.compile(r"stud(a|2|2a|6|6a|9|10|13|15|17|17a|26|el|h|hl|hr|p01|2?-logo\d?)?\.dat")
+# clips, pins, axles, the holes for them and ball joints
+JOINT_PRIMITIVE = re.compile(r"(clip|connect|confric|axle|axl\dhol|axl\dend|n?peghol|beamhol|joint8)[^/]*\.dat")
+# parts that fit into others without studs or joint primitives, by the title in the part file
+FITTED_PART = re.compile(r"0 [~_=]?(Tyre|Tire|Wheel|Hinge|Turntable|Minifig|Door|Window|Glass)\b", re.IGNORECASE)
 EMPTY = (np.zeros((0, 3, 3), dtype=np.float32), np.zeros((0,), dtype=np.int64))
 
 
@@ -530,6 +537,7 @@ class Geo:
     def __init__(self, model: Model | None = None):
         self.cache: dict[tuple[str, bool], tuple[np.ndarray, np.ndarray]] = {}
         self.custom_text: dict[str, str] = {}
+        self._connectors: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         if model is not None and model.custom:
             with zipfile.ZipFile(model.path) as z:
                 for key, entry in model.custom.items():
@@ -593,6 +601,46 @@ class Geo:
         self.cache[ck] = res
         return res
 
+    def connectors(self, ref: str, _depth: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        """Where a part can connect, in its own coordinates.
+
+        Returns (studs, joints): studs is (n, 2, 3), the centre of each stud's base and the direction it points in;
+        joints is (n, 2, 3), the min and max corner of every clip, pin, axle, ball joint or hole for one.
+        """
+        key = norm_ref(ref)
+        if key in self._connectors:
+            return self._connectors[key]
+        studs, joints = [np.zeros((0, 2, 3))], [np.zeros((0, 2, 3))]
+        for ln in (self._text(key) or "").splitlines() if _depth <= 40 else ():
+            t = ln.split()
+            if len(t) < 15 or t[0] != "1":
+                continue
+            try:
+                v = np.array([float(x) for x in t[2:14]])
+            except ValueError:
+                continue
+            pos, rot, child = v[:3], v[3:].reshape(3, 3), norm_ref(" ".join(t[14:]))
+            base = child.rsplit("/", 1)[-1]
+            if STUD_PRIMITIVE.fullmatch(base):
+                size = np.linalg.norm(rot, axis=0)
+                if np.allclose(size, 1, atol=0.05):  # a scaled one is used as some other shape
+                    studs.append(np.array([[pos, -rot[:, 1]]]))
+            elif JOINT_PRIMITIVE.fullmatch(base):
+                b = self.bounds(child)
+                if b is not None:
+                    pts = (b[0] + CORNERS * (b[1] - b[0])) @ rot.T + pos
+                    joints.append(np.array([[pts.min(axis=0), pts.max(axis=0)]]))
+            else:
+                s, j = self.connectors(child, _depth + 1)
+                if len(s):
+                    studs.append(np.stack([s[:, 0] @ rot.T + pos, s[:, 1] @ rot.T], axis=1))
+                if len(j):
+                    pts = (j[:, None, 0] + CORNERS * (j[:, None, 1] - j[:, None, 0])) @ rot.T + pos
+                    joints.append(np.stack([pts.min(axis=1), pts.max(axis=1)], axis=1))
+        res = np.concatenate(studs), np.concatenate(joints)
+        self._connectors[key] = res
+        return res
+
     def bounds(self, ref: str, studs: bool = True) -> tuple[np.ndarray, np.ndarray] | None:
         v, _ = self.tris(ref, studs)
         if not len(v):
@@ -640,6 +688,183 @@ def model_bounds(model: Model, sub: Sub | None = None):
             lo = np.minimum(lo, bb[0])
             hi = np.maximum(hi, bb[1])
     return (lo, hi) if np.isfinite(lo).all() else None
+
+
+# --------------------------------------------------------------------------
+# Connections
+# --------------------------------------------------------------------------
+# A stud has a radius of 6 LDU and is 4 high. The underside of a part holds it if, in cross-sections through the
+# stud, it has walls about 6 LDU from the stud's axis on opposite sides. This needs no list of parts: it works for
+# walls, tubes, pins and Technic holes alike, because LDraw parts are modelled to the real dimensions.
+GRIP_MIN, GRIP_MAX = 5.3, 6.7
+STUD_CUTS = (0.6, 2.0, 3.4)  # heights above the stud's base
+
+
+def cross_section(tris: np.ndarray, axis: np.ndarray, e1: np.ndarray, e2: np.ndarray, offset: float) -> np.ndarray:
+    """Cut triangles with the plane axis . p = offset; returns line segments (n, 2, 2) in the (e1, e2) plane."""
+    d = tris @ axis - offset - 1e-3  # the nudge avoids planes that run exactly through vertices
+    cut = (d.min(axis=1) < 0) & (d.max(axis=1) > 0)
+    t, d = tris[cut], d[cut]
+    if not len(t):
+        return np.zeros((0, 2, 2))
+    pts, crossed = [], []
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        k = (d[:, i] < 0) != (d[:, j] < 0)
+        f = d[:, i] / np.where(k, d[:, i] - d[:, j], 1)
+        pts.append(t[:, i] + (t[:, j] - t[:, i]) * f[:, None])
+        crossed.append(k)
+    first = np.argsort(~np.stack(crossed, axis=1), axis=1, kind="stable")[:, :2]  # the two crossed edges
+    p = np.stack(pts, axis=1)[np.arange(len(t))[:, None], first]
+    return np.stack([p @ e1, p @ e2], axis=2)
+
+
+def nearest_points(segments: np.ndarray, centre: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The point of each segment nearest to 'centre' (relative to it), and its distance."""
+    a, b = segments[:, 0] - centre, segments[:, 1] - centre
+    ab = b - a
+    length2 = (ab ** 2).sum(axis=1)
+    t = np.clip(-(a * ab).sum(axis=1) / np.where(length2 > 1e-9, length2, 1), 0, 1)
+    p = a + ab * t[:, None]
+    return p, np.hypot(p[:, 0], p[:, 1])
+
+
+Contacts = dict[tuple, list[np.ndarray]]  # (stud direction, height) -> directions in which walls touch the studs
+
+
+def stud_contacts(tris: np.ndarray, studs: np.ndarray, sections: dict) -> tuple[Contacts, bool]:
+    """Where a part with triangles 'tris' touches studs (n, 2, 3), given in the part's coordinates.
+
+    Also returns whether some stud runs into the material of the part. 'sections' caches its cross-sections.
+    """
+    contacts: Contacts = {}
+    blocked = False
+    for base, axis in studs:
+        axis = np.round(axis, 4) + 0.0
+        e1 = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis))])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(axis, e1)
+        centre = np.array([base @ e1, base @ e2])
+        near = []
+        for h in STUD_CUTS:
+            key = (*axis, round(float(base @ axis) + h, 1))
+            if key not in sections:
+                sections[key] = cross_section(tris, axis, e1, e2, key[3])
+            near.append(nearest_points(sections[key], centre))
+        if any(len(d) and d.min() < GRIP_MIN for _, d in near):
+            blocked = True
+            continue
+        if not (near[0][1] < 12).any():  # the part starts above the stud's base: a gap
+            continue
+        for h, (p, d) in zip(STUD_CUTS, near):
+            q = p[d <= GRIP_MAX]
+            if len(q):
+                contacts.setdefault((*axis, h), []).append(np.arctan2(q[:, 1], q[:, 0]))
+    return contacts, blocked
+
+
+def grips(contacts: list[Contacts]) -> bool:
+    """Do these contacts together enclose the studs, instead of only touching them on one side?"""
+    for key in {k for c in contacts for k in c}:
+        a = np.sort(np.concatenate([x for c in contacts for x in c.get(key, [])]))
+        if np.diff(np.append(a, a[0] + 2 * math.pi)).max() < math.radians(190):
+            return True
+    return False
+
+
+class Connections:
+    """Which parts of a model hold on to each other."""
+
+    def __init__(self, model: Model, sub: Sub | None = None):
+        geo = geo_for(model)
+        self.parts = [f for f in model.flat(sub) if geo.bounds(f[3]) is not None]  # (color, pos, rot, ref, id)
+        n = len(self.parts)
+        boxes = [world_aabb(geo, ref, pos, rot, True) for _, pos, rot, ref, _ in self.parts]
+        self.lo = np.array([b[0] for b in boxes]).reshape(n, 3)
+        self.hi = np.array([b[1] for b in boxes]).reshape(n, 3)
+        self.stud_links: list[tuple[int, int]] = []   # (part with the studs, part held by them)
+        self.joint_links: list[tuple[int, int]] = []  # clip, pin, axle, hinge, ...: assumed, not verified
+        self.blocked: list[tuple[int, int]] = []      # (part with the stud, part it runs into)
+        inverse = [np.linalg.pinv(p[2]) for p in self.parts]
+        sections: dict[str, dict] = {}
+        contacts: dict[int, list[tuple[int, Contacts]]] = {}  # part -> the parts whose studs it touches
+        for i, (_, pos, rot, ref, _) in enumerate(self.parts):
+            studs = geo.connectors(ref)[0]
+            if not len(studs):
+                continue
+            base, axis = studs[:, 0] @ rot.T + pos, studs[:, 1] @ rot.T
+            tip = base + 2 * axis
+            for j in self._near(tip.min(axis=0) - 5, tip.max(axis=0) + 5, i):
+                _, jpos, _, jref, _ = self.parts[j]
+                local = np.stack([(base - jpos) @ inverse[j].T, axis @ inverse[j].T], axis=1)
+                inside = ((tip > self.lo[j]) & (tip < self.hi[j])).all(axis=1)
+                # a stud on the edge of a part cannot hold it, but it can run into its wall
+                edge = ((tip + 5 > self.lo[j]) & (tip - 5 < self.hi[j])).all(axis=1) & ~inside
+                cache = sections.setdefault(jref, {})
+                found, blocked = stud_contacts(geo.tris(jref)[0], local[inside], cache)
+                if found:
+                    contacts.setdefault(j, []).append((i, found))
+                if blocked or stud_contacts(geo.tris(jref)[0], local[edge], cache)[1]:
+                    self.blocked.append((i, j))
+        for j, touching in contacts.items():
+            weak = []
+            for i, found in touching:
+                if grips([found]):
+                    self.stud_links.append((i, j))
+                else:
+                    weak.append((i, found))
+            # parts without tubes may only be held by several studs together, which can belong to different parts
+            if weak and grips([found for _, found in weak]):
+                self.stud_links += [(i, j) for i, _ in weak]
+        linked = {pair for i, j in self.stud_links for pair in ((i, j), (j, i))}
+        for i, (_, pos, rot, ref, _) in enumerate(self.parts):
+            for lo, hi in geo.connectors(ref)[1]:
+                lo, hi = lo + 1, hi - 1
+                pts = (np.minimum(lo, hi) + CORNERS * np.abs(hi - lo)) @ rot.T + pos
+                for j in self._near(pts.min(axis=0), pts.max(axis=0), i):
+                    if (i, j) in linked:
+                        continue
+                    _, jpos, jrot, jref, _ = self.parts[j]
+                    v = ((geo.tris(jref)[0] @ jrot.T + jpos) - pos) @ inverse[i].T
+                    if ((v.min(axis=1) < hi) & (v.max(axis=1) > lo)).all(axis=1).any():
+                        self.joint_links.append((i, j))
+                        linked |= {(i, j), (j, i)}
+        fitted = [i for i, p in enumerate(self.parts) if FITTED_PART.match(geo._text(norm_ref(p[3])) or "")]
+        if fitted:
+            bodies = [world_aabb(geo, p[3], p[1], p[2], False) or (hi, lo)  # nothing but studs: an empty box
+                      for p, lo, hi in zip(self.parts, self.lo, self.hi)]
+            lo, hi = np.array([b[0] for b in bodies]) + 1, np.array([b[1] for b in bodies]) - 1
+            for i in fitted:
+                for j in np.nonzero(((lo < hi[i]) & (hi > lo[i])).all(axis=1))[0].tolist():
+                    if j != i and (i, j) not in linked:
+                        self.joint_links.append((i, j))
+                        linked |= {(i, j), (j, i)}
+
+    def _near(self, lo, hi, skip: int) -> list[int]:
+        """Parts whose bounding box overlaps the given one."""
+        hit = ((self.lo < hi) & (self.hi > lo)).all(axis=1)
+        return [int(j) for j in np.nonzero(hit)[0] if j != skip]
+
+    def groups(self) -> list[list[int]]:
+        """Sets of parts that hang together, largest first."""
+        root = list(range(len(self.parts)))
+
+        def find(i):
+            while root[i] != i:
+                root[i] = root[root[i]]
+                i = root[i]
+            return i
+
+        for i, j in self.stud_links + self.joint_links:
+            root[find(i)] = find(j)
+        out: dict[int, list[int]] = {}
+        for i in range(len(root)):
+            out.setdefault(find(i), []).append(i)
+        return sorted(out.values(), key=lambda g: (-len(g), g[0]))
+
+    def neighbours(self, group: list[int]) -> list[int]:
+        """Parts outside the group that (almost) touch it, judged by bounding boxes."""
+        found = {j for i in group for j in self._near(self.lo[i] - 0.5, self.hi[i] + 0.5, i)}
+        return sorted(found - set(group))
 
 
 def missing_geometry(model: Model, sub: Sub | None = None) -> dict[str, int]:
@@ -1023,6 +1248,45 @@ def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limi
                               "b": {"id": items[j][0], "part": items[j][1]},
                               "overlap_ldu": [round(float(v) + 2 * tolerance, 2) for v in ov]})
     return {"checked": len(items), "overlap_count": total, "overlaps": pairs, **extra}
+
+
+@tool
+def check_connections(path: str, submodel: str = "", limit: int = 30) -> dict:
+    """Check that the model holds together: finds parts and groups of parts that no stud attaches to the rest.
+
+    Studs are tested against the real shape of the part they plug into. Each entry of 'loose_groups' is a set of
+    parts that is not attached to the largest group: status 'floating' means nothing even touches it (surely wrong);
+    'touching' means it is next to the parts in 'near' but no stud holds it. That is a mistake too, unless it is a
+    connection this check does not know (e.g. a bar in a hollow stud).
+    'assumed_links' counts clips, pins, axles, ball joints, hinges, wheels, windows and minifigure parts, which are
+    taken for granted when the parts meet there.
+    'blocked_studs' lists studs that run into the wall of another part instead of its opening.
+    Ids are top-level placement ids in the chosen (sub)model; pass them to render_model(highlight_ids=...).
+    Run check_collisions as well: overlapping parts can count as connected.
+    """
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    con = Connections(m, sub)
+    limit = max(1, limit)
+
+    def name(i: int) -> dict:
+        _, pos, _, ref, pid = con.parts[i]
+        return {"id": pid, "part": ref, "pos": [round(float(v), 1) for v in pos]}
+
+    groups = con.groups()
+    loose = []
+    for g in groups[1:]:
+        near = con.neighbours(g)
+        loose.append({"status": "touching" if near else "floating", "size": len(g),
+                      "parts": [name(i) for i in g[:10]], "near": [name(i) for i in near[:4]]})
+    loose.sort(key=lambda g: g["status"] != "floating")
+    missing = missing_geometry(m, sub)
+    return {"checked": len(con.parts), "connected": len(groups) <= 1, "main_group_size": len(groups[0]) if groups else 0,
+            "loose_group_count": len(loose), "loose_groups": loose[:limit],
+            "assumed_links": len(con.joint_links),
+            "blocked_stud_count": len(con.blocked),
+            "blocked_studs": [{"stud_of": name(i), "runs_into": name(j)} for i, j in con.blocked[:limit]],
+            **({"missing_geometry": missing} if missing else {})}
 
 
 # --------------------------------------------------------------------------

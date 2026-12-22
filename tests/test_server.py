@@ -1,5 +1,6 @@
 """Regression tests for server.py, run against a tiny generated Studio folder."""
 import asyncio
+import math
 import os
 import sys
 import tempfile
@@ -14,9 +15,37 @@ os.environ["STUDIO_DIR"] = _studio.name
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def _walls(x0, x1, z0, z1, y0, y1) -> str:
+    """The four sides of a box, as LDraw lines."""
+    c = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+    return "".join(f"4 16 {a} {y0} {b} {c_} {y0} {d} {c_} {y1} {d} {a} {y1} {b}\n"
+                   for (a, b), (c_, d) in zip(c, c[1:] + c[:1]))
+
+
+IDENTITY = "1 0 0 0 1 0 0 0 1"
+GEOMETRY = {
+    "p/stud.dat": "0 Stud\n" + "".join(
+        "4 16 " + " ".join(f"{6 * math.cos(a):.4f} {y} {6 * math.sin(a):.4f}" for a, y in ((a, 0), (b, 0), (b, -4), (a, -4))) + "\n"
+        for a, b in ((math.pi * i / 8, math.pi * (i + 1) / 8) for i in range(16))),
+    "p/clip1.dat": "0 Clip\n" + _walls(-6, 6, -6, 6, 0, 8),
+    # a 1 x 1 brick: hollow below, one stud
+    "parts/cup.dat": f"0 Cup\n1 16 0 0 0 {IDENTITY} stud.dat\n" + _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24),
+    # the same without a stud
+    "parts/cap.dat": "0 Cap\n" + _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24),
+    # two studs wide, a middle bar and one long wall: each stud is touched on two adjacent sides only
+    "parts/bridge.dat": "0 Bridge\n" + _walls(-4, 4, -6, 6, 0, 8) + _walls(-20, 20, 6, 10, 0, 8),
+    "parts/clipper.dat": f"0 Clipper\n1 16 20 0 0 {IDENTITY} clip1.dat\n" + _walls(-10, 10, -10, 10, 0, 8),
+    "parts/bar.dat": "0 Bar\n" + _walls(-4, 4, -4, 4, -40, 40),
+    "parts/wheel.dat": "0 Wheel\n" + _walls(-10, 10, -10, 10, 0, 24),
+}
+
+
 def _make_studio(root: Path) -> None:
     (root / "data").mkdir()
     (root / "ldraw" / "parts").mkdir(parents=True)
+    (root / "ldraw" / "p").mkdir()
+    for name, text in GEOMETRY.items():
+        (root / "ldraw" / name).write_text(text, encoding="utf-8")
     part = [""] * 16
     part[2], part[4], part[6] = "3005", "3005.dat", "Brick 1 x 1"
     color = [""] * 13
@@ -63,7 +92,7 @@ class ServerTest(unittest.TestCase):
     # ---- mcp SDK ----------------------------------------------------------
     def test_tools_are_registered_with_their_parameters(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(len(tools), 16)
+        self.assertEqual(len(tools), 17)
         schema = tools["add_parts"].model_dump(by_alias=True)["inputSchema"]
         self.assertEqual(set(schema["properties"]), {"path", "parts", "submodel", "step", "new_step"})
         self.assertEqual(set(schema["required"]), {"path", "parts"})
@@ -264,6 +293,74 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(server, "render_png", wraps=server.render_png) as render:
             server.render_model(str(path), width=200, height=200)
         self.assertIn("2 x nope.dat", render.call_args.kwargs["caption"])
+
+    # ---- connections ------------------------------------------------------
+    def check(self, *parts, **kwargs):
+        path = self.model()
+        server.add_parts(path, [dict(zip(("part", "x", "y", "z"), p)) for p in parts], **kwargs)
+        r = server.check_connections(path)
+        return r, [(g["status"], [p["id"] for p in g["parts"]]) for g in r["loose_groups"]]
+
+    def test_stacked_parts_are_connected(self):
+        r, loose = self.check(("cup",), ("cup", 0, -24), ("cap", 0, -48))
+        self.assertTrue(r["connected"])
+        self.assertEqual((r["checked"], loose, r["blocked_studs"]), (3, [], []))
+
+    def test_loose_parts_are_reported(self):
+        cup = ("cup",)
+        for name, other, status in (
+            ("side by side", ("cup", 20), "touching"),
+            ("gap of 1 LDU", ("cup", 0, -25), "touching"),
+            ("no stud below", ("cap", 0, 24), "touching"),
+            ("far away", ("cup", 500), "floating"),
+        ):
+            with self.subTest(name):
+                r, loose = self.check(cup, other)
+                self.path.unlink()
+                self.assertEqual(loose, [(status, [2])])
+
+    def test_floating_group_is_reported_as_one(self):
+        _, loose = self.check(("cup",), ("cup", 0, -24), ("cup", 0, -48), ("cup", 200), ("cup", 200, -24))
+        self.assertEqual(loose, [("floating", [4, 5])])
+
+    def test_stud_running_into_a_wall_is_blocked(self):
+        r, loose = self.check(("cup",), ("cup", 10, -24))
+        self.assertEqual(loose, [("touching", [2])])
+        self.assertEqual([(b["stud_of"]["id"], b["runs_into"]["id"]) for b in r["blocked_studs"]], [(1, 2)])
+
+    def test_studs_of_two_parts_can_hold_a_part_together(self):
+        self.assertFalse(self.check(("cup", 10), ("bridge", 0, -8))[0]["connected"])
+        self.path.unlink()
+        self.assertTrue(self.check(("cup", -10), ("cup", 10), ("bridge", 0, -8))[0]["connected"])
+
+    def test_connections_work_in_any_orientation_and_across_submodels(self):
+        path = self.model()
+        server.create_submodel(path, "g")
+        server.add_parts(path, [{"part": "cup"}, {"part": "cup", "y": -24}], submodel="g")
+        turned = {"rx": 30, "ry": 50, "rz": 70}
+        top = server.rot_xyz(30, 50, 70) @ [0, -48, 0]
+        server.add_parts(path, [{"part": "g", **turned}, {"part": "cap", "pos": list(top), **turned}])
+        r = server.check_connections(path)
+        self.assertEqual((r["checked"], r["connected"], r["blocked_studs"]), (3, True, []))
+
+    def test_clips_and_wheels_are_assumed_to_hold(self):
+        for name, parts, links in (
+            ("bar in clip", (("clipper",), ("bar", 20)), 1),
+            ("bar next to clip", (("clipper",), ("bar", 32)), 0),
+            ("wheel on part", (("cup",), ("wheel", 15)), 1),
+            ("wheel next to part", (("cup",), ("wheel", 20)), 0),
+        ):
+            with self.subTest(name):
+                r, _ = self.check(*parts)
+                self.path.unlink()
+                self.assertEqual((r["assumed_links"], r["connected"]), (links, bool(links)))
+
+    def test_connections_of_empty_and_unknown_parts(self):
+        self.assertTrue(server.check_connections(self.model())["connected"])
+        path = self.dir / "m.ldr"
+        path.write_text(f"0 x\n1 71 0 0 0 {IDENTITY} nope.dat\n", encoding="utf-8")
+        r = server.check_connections(str(path))
+        self.assertEqual((r["checked"], r["missing_geometry"]), (0, {"nope.dat": 1}))
 
     # ---- steps and names --------------------------------------------------
     def steps(self, path):

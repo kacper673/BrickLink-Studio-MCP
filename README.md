@@ -66,6 +66,7 @@ Claude Desktop (`claude_desktop_config.json`):
 | `get_model_info`, `list_placements`, `get_parts_list` | Inspect a model |
 | `render_model` | Render a PNG preview from any angle |
 | `check_collisions` | Find overlapping parts |
+| `check_connections` | Find parts that no stud holds, and studs that run into a wall |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
 | `add_parts`, `update_parts`, `remove_parts` | Edit placements |
 | `create_submodel`, `add_step` | Structure the model and build steps |

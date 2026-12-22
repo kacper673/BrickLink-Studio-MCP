@@ -100,8 +100,10 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 - **Part profiler:** `python scripts/viz.py profile 15068 11477 …` prints the bounding box and a top-height map on a 10 LDU
   grid. Use it to find which end of a slope is low and where the origin is, instead of guessing.
 - **Collision check:** stud-less axis-aligned boxes with 1 LDU tolerance. It catches orientation mistakes immediately.
-  It gives false positives for a small part in the open corner of a quarter-round part, and it says nothing about
-  whether a part is actually held by a stud.
+  It gives false positives for a small part in the open corner of a quarter-round part or in a recess under a slope.
+- **Connection check:** `server.check_connections("model.ldr")` (or the MCP tool of the same name) tests every stud against
+  the real underside of the part on it and lists parts and groups nothing holds, and studs that hit a wall. Run it after
+  every change, next to the collision check. Clips, pins, axles, hinges and wheels are assumed to hold, not verified.
 - **PDF instructions:** the Read tool needs poppler, which may be missing. PyMuPDF (`fitz`) renders pages; tile four
   pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`
   (Python 3.11+), script in another folder.
@@ -113,7 +115,7 @@ All slopes: **unrotated, the low end is at −Z**.
 
 | Part | What it is | Notes |
 |---|---|---|
-| 15068 / 11477 | Curved slope 2×2 / 2×1, 2 plates high | Origin at the **bottom** (y −16…0). Height 7 at low end, 16 at high end |
+| 15068 / 11477 | Curved slope 2×2 / 2×1, 2 plates high | Origin at the **bottom** (y −16…0). Height 7 at low end, 16 at high end. **Only the low half takes studs at the base**; the underside of the high half is one plate higher and needs a plate below it |
 | 7302 / 8235 | Curved slope 3×1 / 3×4, 2 plates high | Origin at top. Good for a deck sloping to the front |
 | 93273 / 7547 | Double-curved arch 4×1 / 4×2 | Arch along local Z |
 | 49307 | Double-curved 1×1, 2 plates high | Small rounded bump; arch along local Z |
@@ -182,14 +184,13 @@ LDraw colour codes used: Black 0, White 15, Dark Red 320, Sand Blue 379, Light B
 - **Change one feature per pass** and keep the previous version's lines easy to restore.
 - Deliver a close-up of the area changed, not only the full model.
 - Keep the build script as the source of truth; regenerate the `.ldr` and `.io` every time.
-- Report what is still weak. The overlap check is not a buildability check: it does not prove parts are attached,
-  and several pieces in this model hang on one or two studs.
+- Report what is still weak. The connection check proves that a stud holds a part, not that the hold is strong:
+  several pieces in this model hang on one or two studs. It also does not check that parts can be put on in order.
 - Complex soft shapes (a cape with folds) may need a different technique or a custom part; park them rather than
   spend passes on a brick wall.
 
 ## 9. Known gaps in this project
 
-- No check that every part is connected to a stud.
 - The cape is a plain brick wall with a stepped collar.
 - No nameplate on the pedestal.
 - Not verified by opening the latest `.io` in Studio; only the conversion and the script's own render were checked.
