@@ -21,12 +21,15 @@ import subprocess
 import threading
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Any, Callable
 
 import numpy as np
 from PIL import Image as PILImage, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+import studio_render
 
 try:
     from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x
@@ -453,7 +456,7 @@ class Model:
                         zout.writestr(n, _zread(zin, n))
             if small:
                 try:
-                    zout.writestr("thumbnail.png", render_png(self, None, 35, 25, 512, 512))
+                    zout.writestr("thumbnail.png", png(render_views(self, [(35, 25)], 512, 512)))
                 except Exception:
                     pass
             zout.writestr(".info", info)
@@ -874,92 +877,45 @@ def missing_geometry(model: Model, sub: Sub | None = None) -> dict[str, int]:
     return {ref: n for ref, n in sorted(counts.items()) if geo.bounds(ref) is None}
 
 
-def render_png(model: Model, sub: Sub | None, azimuth: float, elevation: float,
-               width: int, height: int, highlight_ids: list[int] | None = None,
-               max_triangles: int = 1_200_000, caption: str = "") -> bytes:
+def model_triangles(model: Model, sub: Sub | None = None, highlight_ids: list[int] | None = None,
+                    max_triangles: int = 2_000_000) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Triangles, RGB colours, alpha and part number (one per part, submodels expanded) for studio_render.draw."""
     geo = geo_for(model)
     flat = list(model.flat(sub))
-    hl = set(highlight_ids or [])
-    studs = True
-    est = sum(len(geo.tris(ref, True)[0]) for *_, ref, _ in flat)
-    if est > max_triangles:
-        studs = False
-    vs, cs = [], []
-    for color, pos, rot, ref, pid in flat:
+    highlighted = set(highlight_ids or [])
+    studs = sum(len(geo.tris(f[3])[0]) for f in flat) <= max_triangles
+    vs, cs, ps = [np.zeros((0, 3, 3), dtype=np.float32)], [np.zeros(0, dtype=np.int64)], [np.zeros(0, dtype=np.int64)]
+    for n, (color, pos, rot, ref, pid) in enumerate(flat):
         v, c = geo.tris(ref, studs)
-        if not len(v):
-            continue
         vs.append(v @ np.asarray(rot, dtype=np.float32).T + np.asarray(pos, dtype=np.float32))
-        c = np.where(c == 16, color, c)
-        if hl:
-            c = np.where(True, -1 if pid in hl else c, c)
-        cs.append(c)
-    ss = 2
-    W, H = width * ss, height * ss
-    img = PILImage.new("RGB", (W, H), (238, 240, 243))
-    if vs:
-        V = np.concatenate(vs)
-        C = np.concatenate(cs)
-        az, el = math.radians(azimuth), math.radians(elevation)
-        # camera basis in LDraw space (Y down): look from front-right-above for positive angles
-        fwd = np.array([-math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
-        right = np.array([math.cos(az), 0.0, math.sin(az)])
-        up = np.cross(right, fwd)  # points to screen-up
-        M = np.stack([right, -up, fwd]).astype(np.float32)  # rows: screen x, screen y(down), depth
-        S = V @ M.T
-        xy = S[:, :, :2]
-        lo = xy.reshape(-1, 2).min(axis=0)
-        hi = xy.reshape(-1, 2).max(axis=0)
-        span = np.maximum(hi - lo, 1e-3)
-        scale = min((W * 0.94) / span[0], (H * 0.94) / span[1])
-        off = np.array([W, H]) / 2 - (lo + hi) / 2 * scale
-        P = xy * scale + off
-        # lighting from face normals
-        n = np.cross(V[:, 1] - V[:, 0], V[:, 2] - V[:, 0])
-        ln_ = np.linalg.norm(n, axis=1)
-        ok = ln_ > 1e-9
-        n[ok] /= ln_[ok][:, None]
-        light = np.array([0.35, -0.8, -0.5])
-        light = light / np.linalg.norm(light)
-        # two-sided: orient normal towards the camera first
-        facing = n @ fwd
-        n = np.where((facing > 0)[:, None], -n, n)
-        shade = 0.55 + 0.45 * np.clip(n @ light, 0, 1) + 0.12 * np.clip(-(n @ fwd), 0, 1) - 0.06
-        # drop degenerate / sub-pixel triangles
-        a = np.abs((P[:, 1, 0] - P[:, 0, 0]) * (P[:, 2, 1] - P[:, 0, 1])
-                   - (P[:, 2, 0] - P[:, 0, 0]) * (P[:, 1, 1] - P[:, 0, 1])) * 0.5
-        keep = ok & (a > 0.15)
-        Q = np.concatenate([P, S[:, :, 2:3] * scale], axis=2)[keep]  # screen x, y, depth
-        C, shade = C[keep], shade[keep]
-        # Painter's algorithm mis-sorts large triangles, so split them until they are small.
-        for _ in range(7):
-            e = np.maximum.reduce([np.abs(Q[:, i, :2] - Q[:, (i + 1) % 3, :2]).max(axis=1) for i in range(3)])
-            big = e > (22 if len(Q) < 150_000 else 90)
-            if not big.any():
-                break
-            B = Q[big]
-            m01, m12, m20 = (B[:, 0] + B[:, 1]) / 2, (B[:, 1] + B[:, 2]) / 2, (B[:, 2] + B[:, 0]) / 2
-            kids = np.concatenate([np.stack([B[:, 0], m01, m20], 1), np.stack([m01, B[:, 1], m12], 1),
-                                   np.stack([m20, m12, B[:, 2]], 1), np.stack([m01, m12, m20], 1)])
-            Q = np.concatenate([Q[~big], kids])
-            C = np.concatenate([C[~big], np.tile(C[big], 4)])
-            shade = np.concatenate([shade[~big], np.tile(shade[big], 4)])
-        P, depth = Q[:, :, :2], Q[:, :, 2].mean(axis=1)
-        order = np.argsort(-depth)  # far to near (painter's algorithm)
-        uniq = {int(c): (color_rgba(int(c)) if c != -1 else (255, 40, 200, 255)) for c in np.unique(C)}
-        rgb = np.array([uniq[int(c)][:3] for c in C], dtype=np.float32) * shade[:, None]
-        rgb = np.clip(rgb, 0, 255).astype(np.uint8)
-        alpha = np.array([uniq[int(c)][3] for c in C])
-        draw = ImageDraw.Draw(img, "RGBA")
-        Pl = P.reshape(-1, 6).tolist()
-        rl = rgb.tolist()
-        al = alpha.tolist()
-        for i in order.tolist():
-            r = rl[i]
-            draw.polygon(Pl[i], fill=(r[0], r[1], r[2], al[i]))
-    img = img.resize((width, height), PILImage.LANCZOS)
+        cs.append(np.full(len(v), -1) if pid in highlighted else np.where(c == 16, color, c))
+        ps.append(np.full(len(v), n))
+    codes, index = np.unique(np.concatenate(cs), return_inverse=True)
+    rgba = np.array([(255, 40, 200, 255) if c == -1 else color_rgba(int(c)) for c in codes],
+                    dtype=np.float32).reshape(-1, 4)[index]
+    return np.concatenate(vs), rgba[:, :3], rgba[:, 3], np.concatenate(ps)
+
+
+def render_views(model: Model, views: list[tuple[float, float]], width: int, height: int, sub: Sub | None = None,
+                 highlight_ids: list[int] | None = None, caption: str = "", columns: int = 0) -> PILImage.Image:
+    """Picture of a model; several (azimuth, elevation) views are put side by side, each width x height."""
+    scene = model_triangles(model, sub, highlight_ids)
+    columns = columns or min(len(views), 2 if len(views) == 4 else 3)
+    rows = (len(views) + columns - 1) // columns
+    sheet = PILImage.new("RGB", (width * columns, height * rows), (243, 243, 243))
+    # numpy releases the GIL for most of the work; one at a time for big models, to save memory
+    with ThreadPoolExecutor(3 if len(scene[0]) < 1_000_000 else 1) as pool:
+        images = list(pool.map(lambda v: studio_render.draw(*scene, *v, width, height), views))
+    for k, ((azimuth, elevation), img) in enumerate(zip(views, images)):
+        if len(views) > 1:
+            ImageDraw.Draw(img).text((6, height - 16), f"azimuth {azimuth:g}, elevation {elevation:g}", fill=(90, 90, 90))
+        sheet.paste(img, (k % columns * width, k // columns * height))
     if caption:
-        ImageDraw.Draw(img).text((6, 6), caption, fill=(200, 0, 0))
+        ImageDraw.Draw(sheet).text((6, 6), caption, fill=(200, 0, 0))
+    return sheet
+
+
+def png(img: PILImage.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
@@ -1187,22 +1143,34 @@ def get_parts_list(path: str, submodel: str = "") -> list[dict]:
     return out
 
 
+MAX_VIEWS = 6
+
+
 @tool
 def render_model(path: str, azimuth: float = 35, elevation: float = 25, width: int = 900, height: int = 700,
-                 submodel: str = "", highlight_ids: list[int] | None = None) -> Image:
-    """Render a picture of the model so you can see what it looks like.
+                 submodel: str = "", highlight_ids: list[int] | None = None,
+                 views: list[list[float]] | None = None) -> Image:
+    """Render a picture of the model, with outlines around every part, so you can see what it looks like.
 
     azimuth rotates the camera around the vertical axis (0 = front, looking along +Z; 90 = from the +X side;
     180 = back); elevation is degrees above the horizon (90 = top-down, negative = from below).
+    views renders up to 6 [azimuth, elevation] pairs into one picture instead, e.g. [[0, 8], [35, 25], [90, 8], [180, 8]]
+    for front, three-quarter, side and back; the picture is at most width x height for each view and 2000 on a side.
     highlight_ids paints the given top-level placement ids bright magenta.
     A red caption lists parts that could not be drawn because Studio's library has no geometry for them.
     """
     m = Model.load(path)
-    width, height = max(64, min(width, 2000)), max(64, min(height, 2000))
     sub = m.sub(submodel) if submodel else None
+    if views is None:
+        views = [[azimuth, elevation]]
+    if not 1 <= len(views) <= MAX_VIEWS or any(len(v) != 2 or not np.isfinite(v).all() for v in views):
+        raise ValueError(f"views must be 1 to {MAX_VIEWS} [azimuth, elevation] pairs")
+    columns = min(len(views), 2 if len(views) == 4 else 3)
+    rows = (len(views) + columns - 1) // columns
+    width, height = max(64, min(width, 2000 // columns)), max(64, min(height, 2000 // rows))
     missing = missing_geometry(m, sub)
     caption = "\n".join(["NOT DRAWN (no geometry):", *(f"{n} x {ref}" for ref, n in missing.items())]) if missing else ""
-    return Image(data=render_png(m, sub, azimuth, elevation, width, height, highlight_ids, caption=caption),
+    return Image(data=png(render_views(m, [tuple(v) for v in views], width, height, sub, highlight_ids, caption, columns)),
                  format="png")
 
 

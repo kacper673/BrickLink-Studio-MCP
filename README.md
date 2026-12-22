@@ -10,7 +10,7 @@ files directly and uses the part and colour tables and the LDraw geometry librar
 ![Vision bust built by script: front, three-quarter, side and back views](docs/images/vision-bust.png)
 
 *A Vision bust designed entirely by an agent with this server and the [`lego-studio-design`](skills/lego-studio-design/SKILL.md) skill,
-rendered with the skill's outline renderer.*
+rendered with the outline renderer that `render_model` now uses.*
 
 ## Requirements
 
@@ -64,7 +64,7 @@ Claude Desktop (`claude_desktop_config.json`):
 |------|--------------|
 | `search_parts`, `get_part_info`, `list_colors` | Browse Studio's part and colour catalog |
 | `get_model_info`, `list_placements`, `get_parts_list` | Inspect a model |
-| `render_model` | Render a PNG preview from any angle |
+| `render_model` | Render a PNG with part outlines, from one or several angles at once |
 | `check_collisions` | Find overlapping parts |
 | `check_connections` | Find parts that no stud holds, and studs that run into a wall |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
@@ -81,7 +81,7 @@ how official LEGO busts are built (studs-out core, curved cladding), SNOT coordi
 and sculpting and process lessons. It also ships the tools that made it work:
 
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand
-- `scripts/viz.py`: a depth-buffered renderer with outlines for `.io`, `.ldr` and `.mpd`, and a part-shape profiler
+- `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
 - `examples/build_vision.py`: the full bust as a worked example
 
 To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link

@@ -1,5 +1,6 @@
 """Regression tests for server.py, run against a tiny generated Studio folder."""
 import asyncio
+import io
 import math
 import os
 import sys
@@ -9,6 +10,8 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
+
+from PIL import Image
 
 _studio = tempfile.TemporaryDirectory()
 os.environ["STUDIO_DIR"] = _studio.name
@@ -27,6 +30,10 @@ GEOMETRY = {
     "p/stud.dat": "0 Stud\n" + "".join(
         "4 16 " + " ".join(f"{6 * math.cos(a):.4f} {y} {6 * math.sin(a):.4f}" for a, y in ((a, 0), (b, 0), (b, -4), (a, -4))) + "\n"
         for a, b in ((math.pi * i / 8, math.pi * (i + 1) / 8) for i in range(16))),
+    "LDConfig.ldr": "0 !COLOUR Trans_Red CODE 36 VALUE #FF0000 EDGE #000000 ALPHA 128\n",
+    # a square facing the viewer, and one that leans: its top is near and its bottom far away
+    "parts/card.dat": "0 Card\n4 16 -50 -50 0 50 -50 0 50 50 0 -50 50 0\n",
+    "parts/ramp.dat": "0 Ramp\n4 16 -50 -50 -50 50 -50 -50 50 50 50 -50 50 50\n",
     "p/clip1.dat": "0 Clip\n" + _walls(-6, 6, -6, 6, 0, 8),
     # a 1 x 1 brick: hollow below, one stud
     "parts/cup.dat": f"0 Cup\n1 16 0 0 0 {IDENTITY} stud.dat\n" + _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24),
@@ -290,9 +297,63 @@ class ServerTest(unittest.TestCase):
         path.write_text(f"0 x\n{line}nope.dat\n{line}nope.dat\n{line}3005.dat\n", encoding="utf-8")
         self.assertEqual(server.check_collisions(str(path))["missing_geometry"], {"nope.dat": 2})
         self.assertEqual(server.get_model_info(str(path))["missing_geometry"], {"nope.dat": 2})
-        with mock.patch.object(server, "render_png", wraps=server.render_png) as render:
+        with mock.patch.object(server, "render_views", wraps=server.render_views) as render:
             server.render_model(str(path), width=200, height=200)
-        self.assertIn("2 x nope.dat", render.call_args.kwargs["caption"])
+        self.assertIn("2 x nope.dat", render.call_args.args[6])
+
+    # ---- rendering --------------------------------------------------------
+    RED, BLUE, TRANS_RED = 0x2FF0000, 0x20000FF, 36
+
+    def picture(self, *parts, size=(120, 120), **kwargs):
+        path = self.model()
+        if parts:
+            server.add_parts(path, [dict(zip(("part", "color", "z", "x"), p)) for p in parts])
+        kwargs = {"azimuth": 0, "elevation": 0, **kwargs}
+        data = server.render_model(path, width=size[0], height=size[1], **kwargs).data
+        self.path.unlink()
+        return Image.open(io.BytesIO(data))
+
+    def assertHue(self, pixel, name):
+        r, g, b = pixel
+        self.assertTrue({"red": r > 2 * max(b, g, 1), "blue": b > 2 * max(r, g, 1), "purple": min(r, b) > 60 > g,
+                         "magenta": min(r, b) > 2 * g, "background": min(r, g, b) > 230}[name], (pixel, name))
+
+    def test_near_parts_hide_far_ones(self):
+        parts = ("card", self.RED, -10), ("card", self.BLUE, 10)
+        self.assertHue(self.picture(*parts).getpixel((60, 60)), "red")
+        self.assertHue(self.picture(*parts, azimuth=180).getpixel((60, 60)), "blue")
+
+    def test_large_intersecting_faces_are_cut_correctly(self):
+        img = self.picture(("ramp", self.RED), ("card", self.BLUE))
+        for x in (20, 60, 100):
+            self.assertHue(img.getpixel((x, 30)), "red")
+            self.assertHue(img.getpixel((x, 90)), "blue")
+
+    def test_transparent_parts_show_what_is_behind(self):
+        self.assertHue(self.picture(("card", self.TRANS_RED, -10), ("card", self.BLUE, 10)).getpixel((60, 60)), "purple")
+        self.assertHue(self.picture(("card", self.BLUE, -10), ("card", self.TRANS_RED, 10)).getpixel((60, 60)), "blue")
+
+    def test_parts_of_one_color_are_separated_by_an_outline(self):
+        img = self.picture(("card", self.RED, 0, -50), ("card", self.RED, 0, 50), size=(200, 100))
+        row = [img.getpixel((x, 50))[0] for x in range(20, 180)]
+        self.assertLess(min(row), 0.7 * max(row))
+        self.assertEqual(min(row), min(row[75:85]))
+
+    def test_highlight_and_empty_model(self):
+        self.assertHue(self.picture(("card", self.BLUE), highlight_ids=[1]).getpixel((60, 60)), "magenta")
+        self.assertHue(self.picture().getpixel((60, 60)), "background")
+
+    def test_several_views_in_one_picture(self):
+        parts = ("card", self.RED, -10), ("card", self.BLUE, 10)
+        img = self.picture(*parts, views=[[0, 0], [180, 0], [0, 0], [180, 0]])
+        self.assertEqual(img.size, (240, 240))
+        self.assertHue(img.getpixel((60, 60)), "red")
+        self.assertHue(img.getpixel((180, 60)), "blue")
+        self.assertLessEqual(max(self.picture(*parts, size=(2000, 2000), views=[[0, 0]] * 3).size), 2000)
+        for views in ([], [[0, 0]] * 7, [[0]], [[0, float("nan")]]):
+            with self.subTest(views=views), self.assertRaisesRegex(ValueError, "views must be"):
+                self.picture(*parts, views=views)
+            self.path.unlink()
 
     # ---- connections ------------------------------------------------------
     def check(self, *parts, **kwargs):

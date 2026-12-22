@@ -19,14 +19,14 @@ What works:
 1. Read the reference instructions step by step before designing (section 2).
 2. Generate the model from a Python script that writes LDraw (`.ldr`), then convert to `.io`.
 3. Place parts with a small "frame" library so no part origin is ever computed by hand (section 4).
-4. Look at every change with a real depth-buffered render with outlines (section 5). Iterate one feature at a time.
+4. Look at every change in a render from several angles (section 5). Iterate one feature at a time.
 
 Files in this skill (paths relative to this folder):
 
 | File | Purpose |
 |---|---|
 | `scripts/lego.py` | Placement library: `Model`, `Frame`, `world()`, collision check |
-| `scripts/viz.py` | Renderer with outlines for `.io`, `.ldr` and `.mpd`, and a part-shape profiler |
+| `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
 | `scripts/find_server.py` | Locates and imports the MCP server; used by the two scripts above |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |
 
@@ -92,11 +92,9 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 - **The MCP server is importable.** `from find_server import server` (in `scripts/`) gives `get_part_info`, `search_parts`, `convert_model`,
   `color_rgba`, and `_lib_geo.tris(part, studs)` for raw triangles. Calling these from a script is far faster than
   one tool call per part.
-- **The MCP `render_model` is not good enough to judge a sculpt.** It uses a painter's algorithm with no outlines.
-  `viz.py` does a numpy depth-buffer render with outlines on part boundaries, creases and depth jumps:
-  `python scripts/viz.py render model.io out.png 0,8 32,15 90,8 150,15`
-- **Renderer speed:** subdivide large triangles until they fit a ~14 px box, bucket triangles by bounding-box size,
-  use float32, no supersampling. About 8 s per view for ~250 parts with studs.
+- **Renders:** the MCP tool `render_model` draws outlines on part boundaries, creases and depth jumps, and puts several
+  angles in one picture: `views=[[0, 8], [32, 15], [90, 8], [150, 15]]`. From a script or the command line, the same
+  renderer is `python scripts/viz.py render model.io out.png 0,8 32,15 90,8 150,15`. About 2 s per view for ~250 parts.
 - **Part profiler:** `python scripts/viz.py profile 15068 11477 …` prints the bounding box and a top-height map on a 10 LDU
   grid. Use it to find which end of a slope is low and where the origin is, instead of guessing.
 - **Collision check:** stud-less axis-aligned boxes with 1 LDU tolerance. It catches orientation mistakes immediately.
