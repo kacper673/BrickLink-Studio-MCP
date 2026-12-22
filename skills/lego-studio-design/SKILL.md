@@ -13,7 +13,7 @@ Everything here was learned by doing it wrong first.
 
 ## 1. What actually works
 
-**Do not hand-place parts through tool calls, and do not stack bricks studs-up to "sculpt".**
+**Do not compute part coordinates by hand, and do not stack bricks studs-up to "sculpt".**
 The first attempt was a studs-up brick stack with a few slopes on top. It had zero collisions and looked terrible.
 Official display sets are not built that way.
 
@@ -22,25 +22,33 @@ What works:
 1. Read the reference instructions step by step before designing (section 2).
 2. Generate the model from a Python script that writes LDraw (`.ldr`), then convert to `.io`.
 3. Place parts with a small "frame" library so no part origin is ever computed by hand (section 4).
-4. Look at every change with a real depth-buffered render with outlines (section 5). Iterate one feature at a time.
+4. Look at every change in a render from several angles (section 5). Iterate one feature at a time.
 
-Files in this skill (paths relative to this folder; the MCP server is `server.py` at the repo root):
+For a small model, or a change to an existing file, the MCP tools `place_parts`, `copy_parts` and `mirror_parts` do the
+same job without a script (section 5). Do not edit a `.io` that a build script generates: the next run overwrites it.
+
+Files in this skill (paths relative to this folder):
 
 | File | Purpose |
 |---|---|
 | `references/helmet-guide.md` | How official helmets, masks and heads are built, with recipes, height maps, checks and a set catalogue |
 | `scripts/helmet.py` | Stand, SNOT core and height-map panels: `Helmet`, `sculpt`, `paint`, `build` |
 | `scripts/lego.py` | Placement library: `Model`, `Frame` (`put`, `joint`, `tilt`), `corner`, `mirrored()`, `world()` |
-| `scripts/check.py` | Buildability check: floating parts, stud clashes, overlaps of tilted parts, open slope steps |
-| `scripts/viz.py` | Renderer with outlines, and a part-shape profiler |
+| `scripts/check.py` | Connections and collisions in one report, plus open slope steps and parts on one stud |
+| `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
 | `examples/build_chief.py` | Studded helmet: recessed visor, overhanging brow, hinged cheeks |
 | `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
 | `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
+| `scripts/find_server.py` | Locates and imports the MCP server; used by the other scripts |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |
-| `../../server.py` | The Studio MCP server; importable as a Python module |
 
-Copy the nearest example as the starting point for a new model and keep it next to `scripts/`
-(or adjust its `sys.path` line). `scripts/` finds `server.py` two folders up.
+Copy the nearest example as the starting point for a new model and keep it in `examples/`
+(or adjust its `sys.path` line).
+
+The scripts import `server.py` of the BrickLink-Studio-MCP repository, so run them with the Python that has its
+`requirements.txt` installed (normally the repository's `.venv`). They find it by themselves when this skill folder is
+in the repository or linked from it. If the folder was copied elsewhere, set `BRICKLINK_STUDIO_MCP_DIR` to the
+repository folder. `STUDIO_DIR` must point to Studio if it is not in the default location.
 
 ## 2. How the official busts are built (sets 76326 Iron Spider-Man, 76327 Iron Man MK4)
 
@@ -98,22 +106,31 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 
 ## 5. Tooling
 
-- **The MCP server is importable.** `import server` gives `get_part_info`, `search_parts`, `convert_model`,
+- **The MCP server is importable.** `from find_server import server` (in `scripts/`) gives `get_part_info`, `search_parts`, `convert_model`,
   `color_rgba`, and `_lib_geo.tris(part, studs)` for raw triangles. Calling these from a script is far faster than
   one tool call per part.
-- **The MCP `render_model` is not good enough to judge a sculpt.** It uses a painter's algorithm with no outlines.
-  `viz.py` does a numpy depth-buffer render with outlines on part boundaries, creases and depth jumps:
-  `python scripts/viz.py render model.ldr out.png 0,8 32,15 90,8 150,15`
-- **Renderer speed:** subdivide large triangles until they fit a ~14 px box, bucket triangles by bounding-box size,
-  use float32, no supersampling. Four views of a 430-part model take about 11 s.
+- **Placing without a script:** `place_parts` puts a part onto a stud of another part, e.g.
+  `{"part": "15068", "on": 12, "at": [0, 2], "facing": "back"}`, and reports what holds it. `at` is the `[column, row]`
+  of the part's first corner, counted from the left front stud; `side` picks the side studs of a SNOT brick. Some parts
+  can sit a plate lower than on their main sockets, e.g. a 15068 whose *high* half is on the plate you name: `"level": -1`.
+  `mirror_parts` makes the other half of a symmetric model and swaps left/right parts such as 5093 and 5095.
+- **Renders:** the MCP tool `render_model` draws outlines on part boundaries, creases and depth jumps, and puts several
+  angles in one picture: `views=[[0, 8], [32, 15], [90, 8], [150, 15]]`. From a script or the command line, the same
+  renderer is `python scripts/viz.py render model.io out.png 0,8 32,15 90,8 150,15`. About 2 s per view for ~250 parts.
 - **Part profiler:** `python scripts/viz.py profile 15068 11477 …` prints the bounding box and a top-height map on a 10 LDU
   grid. Use it to find which end of a slope is low and where the origin is, instead of guessing.
-- **Buildability check:** `python scripts/check.py model.ldr`, or the MCP tool `check_buildability`. It tests whether every part is held by
-  a stud or joint and compares oriented boxes, so tilted parts are judged correctly. See section 12 of the helmet guide.
-- **Quick collision check:** `Model.collisions()`, stud-less axis-aligned boxes with 1 LDU tolerance. Catches orientation mistakes; gives
-  false positives for a small part in the open corner of a quarter-round part and for tilted parts.
+- **Collision check:** `Model.collisions()` in `lego.py`, `server.check_collisions("model.ldr")` or the MCP tool of the same
+  name. It compares the real part shapes, studs included, so slopes, recesses and rotated parts give no false alarms:
+  every reported pair needs fixing (except pistons, springs, animal heads and the like, which sit inside another part).
+  The first check of a model with ~250 parts takes a few seconds, later ones in the same process next to nothing.
+- **Connection check:** `server.check_connections("model.ldr")` (or the MCP tool of the same name) tests every stud against
+  the real underside of the part on it and lists parts and groups nothing holds, and studs that hit a wall. Run it after
+  every change, next to the collision check. Clips, pins, axles, hinges and wheels are assumed to hold, not verified.
+- **Both checks at once:** `python scripts/check.py model.ldr`, or `report(check(m))` in a build script. It also lists curved slopes with
+  a gap under their thick half and parts held by a single stud. See section 12 of the helmet guide.
 - **PDF instructions:** the Read tool needs poppler, which may be missing. PyMuPDF (`fitz`) renders pages; tile four
-  pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`, script in another folder.
+  pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`
+  (Python 3.11+), script in another folder.
 - On Windows the Python user site-packages are disabled by `-I`; use `-P` if you need installed packages.
 
 ## 6. Part geometry reference (verified with the profiler)
@@ -122,7 +139,7 @@ All slopes: **unrotated, the low end is at −Z**.
 
 | Part | What it is | Notes |
 |---|---|---|
-| 15068 / 11477 | Curved slope 2×2 / 2×1, 2 plates high | Origin at the **bottom** (y −16…0). Height 7 at low end, 16 at high end. **Stepped underneath:** the high half starts 1 plate higher, so it needs a plate under it |
+| 15068 / 11477 | Curved slope 2×2 / 2×1, 2 plates high | Origin at the **bottom** (y −16…0). Height 7 at low end, 16 at high end. **Only the low half takes studs at the base**; the underside of the high half is one plate higher and needs a plate below it |
 | 7302 / 8235 | Curved slope 3×1 / 3×4, 2 plates high | Origin at top. Good for a deck sloping to the front |
 | 93273 / 7547 | Double-curved arch 4×1 / 4×2 | Arch along local Z |
 | 49307 | Double-curved 1×1, 2 plates high | Small rounded bump; arch along local Z |
@@ -188,18 +205,19 @@ LDraw colour codes used: Black 0, White 15, Dark Red 320, Sand Blue 379, Light B
 
 - **Render after every change and look at it critically before reporting.** Several "improvements" (raised cheekbones,
   straight strips over the crown, armpit fillers) were worse and had to be reverted in the same pass.
-- **Change one feature per pass** and keep the previous version's lines easy to restore.
+- **Change one feature per pass** and keep the previous version's lines easy to restore. For edits made with the MCP
+  tools, `undo` does that, and `compare_models` shows what a pass (or the user, in Studio) changed.
 - Deliver a close-up of the area changed, not only the full model.
 - Keep the build script as the source of truth; regenerate the `.ldr` and `.io` every time.
-- Report what is still weak. No overlaps does not mean buildable: the Vision bust had none, yet `check.py` later found six slopes
-  at the back that touched no stud at all.
+- Report what is still weak. The connection check proves that a stud holds a part, not that the hold is strong:
+  several pieces in this model hang on one or two studs. It also does not check that parts can be put on in order.
 - Complex soft shapes (a cape with folds) may need a different technique or a custom part; park them rather than
   spend passes on a brick wall.
 
 ## 9. Known gaps in this project
 
-- `check.py` assumes that hinges, clips and pins hold when they touch, and knows nothing about friction, weight or build order.
+- The checks assume that hinges, clips and pins hold when they meet, and know nothing about friction, weight or build order.
 - No check whether a part exists in the chosen colour.
-- Vision bust: 46 curved slopes on flat plates have an open 1-plate step under their thick half (`check.py` lists them);
-  the cape is a plain brick wall with a stepped collar.
+- Vision bust: 46 curved slopes have an open step under their thick half (`check.py` lists them); the cape is a plain brick wall with a
+  stepped collar; no nameplate on the pedestal.
 - None of the examples was opened in Studio or built with real bricks; only the conversion, the checks and the renders were looked at.

@@ -341,7 +341,7 @@ What lifts the official helmets above a stepped box is that cheeks, snouts and e
 `joint()` places both halves of a hinge and returns the surface of the moving one, ready to build on:
 
 ```python
-c = f.frame.joint("3937", DBG, 1, 0, 2, "+u", "6134", DBG, -20)   # base part, colour, u, v, w, direction, moving part, colour, degrees
+c = f.frame.joint("3937", DBG, 1, 0, 2, "+u", "6134", DBG, -10)   # base part, colour, u, v, w, direction, moving part, colour, degrees
 c.put("11212", GREEN, -1, 0, 0)     # new frame: v = 0 at the hinge and grows away from it, u = 0 is its middle
 ```
 
@@ -357,7 +357,10 @@ Positive degrees lift the moving part towards the viewer, negative ones turn it 
 Rules:
 
 - **Empty the space first.** A 20° plate that is 3 studs long moves its edge by a full stud. Set the cells beside it to 0 or low, then let
-  `check()` confirm; oriented boxes are compared, so tilted plates are judged correctly.
+  `check()` confirm; it compares the real part shapes, tilted or not.
+- **Turning a brick hinge (3937 + 6134) back:** with a plate on row `v = 0` it is free down to −10°; below that the base runs into the plate.
+  Leave row 0 empty and start at `v = 1` for angles down to −25°. Lifting (positive angles) is free up to at least 45°.
+  The clip pair 60470b + 48336 has no such limit. Measured on the library geometry.
 - Put a dark, plain layer behind the module; the gap around it will be visible.
 - Hold large panels in two places. Single ball joints on big panels were criticised as flimsy.
 - One symmetric angle on each side is enough. Two different angles on a face already look busy.
@@ -430,17 +433,17 @@ python scripts/check.py model.ldr
 | Line | Meaning | Must be |
 |---|---|---|
 | floating groups | parts not attached to the main body | 0 |
-| stud clashes | a stud inside a plate or tile | 0 |
-| overlaps | two box-shaped parts in one place, tilted parts included | 0 |
-| off-grid studs | studs that do not line up with the part above | 0 |
-| maybe | overlaps of slopes, wedges, hinges, whose boxes are bigger than the part | look at each |
+| stud clashes | a stud that runs into the wall of a part instead of its opening | 0 |
+| overlaps | two parts in one place, tested on their real shapes, tilted parts included | 0 |
 | open steps | curved slope with a gap below its thick half | 0 where visible |
 | held by one stud | may rotate | few, none visible |
 
-Limits: hinges, clips and pins are assumed to be connected when they touch. The check knows nothing about friction, weight, build order or
-whether a part exists in a colour. Validated on 75274, 75276 and 75277, where it leaves only a few parts (at most 3 %)
-unattached, mostly loose 1×1 round plates and parts drawn as raw geometry. For the assemblies in tilted submodels of
-75276 and 75277 it also reports groups that hang on joints it cannot recognise.
+The first three lines are what the MCP tools `check_connections` and `check_collisions` report; the script adds the last two.
+
+Limits: hinges, clips and pins are assumed to be connected when they meet. The check knows nothing about friction, weight, build order or
+whether a part exists in a colour. Tried on LDraw models of official sets: 75276 has no loose part, 75274 four small ones, 75277 one plate and one group of 41 parts
+(parts drawn there as raw geometry not counted). It also reports 6 to 17 overlaps of 1.5 to 6 LDU per model, so a small overlap at a
+bracket or joint can be a modelling inaccuracy; look at it before redesigning.
 
 ### By eye, on renders at `0,5  32,15  90,5  180,10`
 
@@ -496,6 +499,7 @@ The scripts are much better than single tool calls for a sculpt. If no shell is 
 1. Write the height maps by hand on paper first, with the reference maps in section 5.
 2. Build stand, core and each panel in its **own submodel**, studs up, as an ordinary stack of plates (`create_submodel`, `add_parts`).
    Stacking a panel studs up needs no sideways arithmetic.
+   `place_parts` puts a part onto a stud of another part and says what holds it; `mirror_parts` makes the other half.
 3. Build each panel around its own origin: surface at y = 0, columns along x, **rows upwards along +z**, first row's lower edge at
    z = 0. Then add the submodel once per side with this `rot` (core centred on x = z = 0, 8 studs wide, floor at y = −208):
 
@@ -509,8 +513,7 @@ The scripts are much better than single tool calls for a sculpt. If no shell is 
    Left and right need separate, mirrored submodels. Place one panel, render it, then do the others.
 4. Core rule: 5-plate bricks 22885 on all four sides, three courses, 2 plates, one course of 11211, one course of 22885.
 5. Each layer must overlap the joints of the layer below; alternate the direction of long plates from layer to layer.
-6. `check_collisions` compares upright boxes, so it reports false hits for tilted parts. Use `check_buildability` for stud
-   connections and tilted parts.
+6. Run `check_connections` and `check_collisions` after every panel. `undo` takes back a step that went wrong.
 
 ---
 

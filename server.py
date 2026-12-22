@@ -9,6 +9,8 @@ Coordinates are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU,
 """
 from __future__ import annotations
 
+import filecmp
+import functools
 import io
 import json
 import math
@@ -16,15 +18,27 @@ import os
 import re
 import shutil
 import subprocess
-import sys
+import threading
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Callable, Literal, NamedTuple
 
 import numpy as np
-from mcp.server.fastmcp import FastMCP, Image
 from PIL import Image as PILImage, ImageDraw
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+import studio_collide
+import studio_render
+from studio_history import History
+
+try:
+    from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as MCPServer, Image  # mcp 1.x
+    from mcp.server.fastmcp.exceptions import ToolError
 
 SKILL_DIR = Path(__file__).resolve().parent / "skills" / "lego-studio-design"
 STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", r"C:\Program Files\Studio 2.0"))
@@ -33,21 +47,51 @@ DATA_DIR = STUDIO_DIR / "data"
 IO_PASSWORD = b"soho0909"  # old Studio versions encrypt the zip with this
 STALE_ENTRIES = {"model.ldr", "model2.ldr", "modelv2.ldr", "model.lxfml", ".info"}
 
-mcp = FastMCP(
+mcp = MCPServer(
     "bricklink-studio",
     instructions=(
-        "Create and edit BrickLink Studio LEGO models (.io files). "
+        "Create and edit BrickLink Studio LEGO models (.io files). Prefer place_parts, which puts parts onto the studs "
+        "of other parts and computes the coordinates itself; add_parts takes raw coordinates. "
         "Units are LDU: stud pitch 20, plate height 8, brick height 24; Y points DOWN "
         "(a brick stacked on top of another has a SMALLER y). A part's origin is usually "
         "the centre of its top face (studs stick up 4 LDU above it), so a 2x4 brick "
         "occupies y..y+24 below its origin. Use get_part_info to check a part's exact "
         "bounds before placing it, render_model to look at the result and "
-        "check_collisions to catch overlaps. Placement ids are 1-based per submodel "
-        "and shift after remove_parts, so re-list before further id-based edits. "
-        "Before designing a helmet, mask, head or bust, or any sculpted display model, read "
-        "get_design_guide first; afterwards check_buildability tells whether every part holds."
+        "check_collisions and check_connections to catch overlaps and loose parts. "
+        "Placement ids are 1-based per submodel and follow the file order: remove_parts, create_submodel "
+        "and adding parts to an earlier step shift them, so re-list before further id-based edits. "
+        "Every edit is kept as a version: use undo to take one back and compare_models to see what changed, "
+        "also after the user has edited the model in Studio. "
+        "Before designing a helmet, mask, head or bust, or any sculpted display model, read get_design_guide."
     ),
 )
+
+# mcp 2.x runs tools in worker threads. Every edit is a load-modify-save of a whole file and the
+# catalogue caches are filled lazily, so tools must run one at a time.
+_tool_lock = threading.RLock()
+_running: list[str] = []  # names of the tools being run, outermost first
+
+
+def tool(fn: Callable) -> Callable:
+    """Register an MCP tool that never runs at the same time as another one."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _tool_lock:
+            _running.append(fn.__name__)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _running.pop()
+
+    @functools.wraps(fn)
+    def for_client(*args, **kwargs):
+        try:
+            return locked(*args, **kwargs)
+        except (ValueError, OSError, zipfile.BadZipFile) as e:
+            raise ToolError(str(e)) from e  # mcp 2.x hides the message of any other exception from the client
+
+    mcp.tool()(for_client)
+    return locked
 
 
 # --------------------------------------------------------------------------
@@ -141,6 +185,16 @@ def resolve_color(color: int | str) -> int:
             if c[field].lower().replace("_", " ") == key:
                 return c["ldraw_code"]
     raise ValueError(f"Unknown colour {color!r}. Use list_colors to find valid names/codes.")
+
+
+def valid_color(color: int | str) -> int:
+    """resolve_color for a colour that is about to be written: the code must exist."""
+    code = resolve_color(color)
+    color_rgba(code)  # fills _ldconfig
+    # 16 = colour of the parent, 24 = edge colour, 0x2RRGGBB / 0x3RRGGBB = direct colours
+    if code in (16, 24) or code in _ldconfig or 0x2000000 <= code <= 0x3FFFFFF:
+        return code
+    raise ValueError(f"Unknown colour code {code}. Use list_colors to find valid names/codes.")
 
 
 def color_rgba(code: int) -> tuple[int, int, int, int]:
@@ -297,7 +351,9 @@ class Model:
                     if n.startswith("CustomParts/") and n.lower().endswith(".dat"):
                         m.custom[norm_ref(n[len("CustomParts/"):])] = n
         else:
-            text = p.read_text(encoding="utf-8-sig", errors="replace")
+            text = p.read_bytes().decode("utf-8-sig", errors="replace")
+            if "\r\r\n" in text:  # written by an old version on Windows, which doubled the lines on each save
+                text = "\n".join(ln for ln in text.splitlines() if ln.strip())
         m._parse(text)
         return m
 
@@ -337,17 +393,38 @@ class Model:
                 return s
         return None
 
-    def flat(self, sub: Sub | None = None, _depth: int = 0):
-        """Yield (color, pos(3,), rot(3,3), ref, top_level_id) for every real part, submodels expanded."""
+    def flat(self, sub: Sub | None = None, _parents: tuple[Sub, ...] = ()):
+        """Yield (color, pos(3,), rot(3,3), ref, top_level_id) for every real part, submodels expanded.
+
+        A submodel placed inside itself (see cycles) is skipped: it has no meaningful contents.
+        """
         sub = sub or self.subs[0]
+        parents = _parents + (sub,)
         for p in sub.placements():
             child = self.sub_by_ref(p.ref)
-            if child is not None and child is not sub and _depth < 12:
-                for c, cp, cr, ref, _ in self.flat(child, _depth + 1):
+            if child is None:
+                yield (p.color, np.asarray(p.pos, dtype=float), p.rot, p.ref, p.id)
+            elif child not in parents:
+                for c, cp, cr, ref, _ in self.flat(child, parents):
                     yield (p.color if c == 16 else c, p.rot @ np.asarray(cp) + np.asarray(p.pos),
                            p.rot @ cr, ref, p.id)
-            else:
-                yield (p.color, np.asarray(p.pos, dtype=float), p.rot, p.ref, p.id)
+
+    def contains(self, outer: Sub, inner: Sub) -> bool:
+        """Is 'inner' the same as 'outer', or used anywhere inside it?"""
+        seen, todo = [], [outer]
+        while todo:
+            s = todo.pop()
+            if s is inner:
+                return True
+            if s not in seen:
+                seen.append(s)
+                todo += [c for c in map(self.sub_by_ref, {p.ref for p in s.placements()}) if c is not None]
+        return False
+
+    def cycles(self) -> list[str]:
+        """Names of submodels that contain themselves, directly or through others."""
+        return [s.name for s in self.subs
+                if any(self.contains(c, s) for c in map(self.sub_by_ref, {p.ref for p in s.placements()}) if c)]
 
     def total_parts(self, sub: Sub | None = None) -> int:
         return sum(1 for _ in self.flat(sub))
@@ -367,21 +444,22 @@ class Model:
             out.append("0 NOFILE")
         return "\r\n".join(out) + "\r\n"
 
-    def save(self) -> None:
+    def save(self, keep_entries: bool = True) -> None:
+        """Write the model. keep_entries carries over the other files (custom parts, ...) of an existing .io."""
         text = self.serialize()
-        if not self.is_io:
-            self.path.write_text(text, encoding="utf-8")
-            return
+        if self.is_io:
+            replace_file(self.path, lambda tmp: self._write_io(tmp, text, keep_entries))
+        else:
+            replace_file(self.path, lambda tmp: tmp.write_bytes(text.encode("utf-8")))
+        _geo_cache.pop(str(self.path), None)
+
+    def _write_io(self, tmp: Path, text: str, keep_entries: bool) -> None:
         data = ("\ufeff" + text).encode("utf-8")
         info = json.dumps({"version": studio_version(), "total_parts": self.total_parts()}, indent=2)
         small = self.total_parts() <= 400  # re-rendering the thumbnail of a big model is too slow per edit
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             zout.writestr("model.ldr", data)
-            if self.path.exists():
-                bak = self.path.with_suffix(self.path.suffix + ".bak")
-                if not bak.exists():
-                    shutil.copy2(self.path, bak)
+            if keep_entries and self.path.exists():
                 with zipfile.ZipFile(self.path) as zin:
                     for n in zin.namelist():
                         # derived copies of the model would be stale, Studio rebuilds them on save
@@ -390,12 +468,76 @@ class Model:
                         zout.writestr(n, _zread(zin, n))
             if small:
                 try:
-                    zout.writestr("thumbnail.png", render_png(self, None, 35, 25, 512, 512))
+                    zout.writestr("thumbnail.png", png(render_views(self, [(35, 25)], 512, 512)))
                 except Exception:
                     pass
             zout.writestr(".info", info)
-        os.replace(tmp, self.path)
-        _geo_cache.pop(str(self.path), None)
+
+
+MAX_BACKUPS = 10
+_written: dict[Path, tuple[int, int]] = {}  # file -> (mtime, size) right after this process wrote it
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size
+
+
+def back_up(path: Path) -> None:
+    """Keep the current contents of a file that is about to be overwritten, if this process did not write them.
+
+    Such a version (the user's own work) is kept as <file>.bak, .bak2, ... for good, while the history is limited.
+    .bak is never overwritten, the oldest of the others is reused once there are MAX_BACKUPS.
+    """
+    if not path.exists():
+        return
+    if _written.get(path.resolve()) == _stamp(path):
+        return
+    slots = [path.with_name(f"{path.name}.bak{n if n > 1 else ''}") for n in range(1, MAX_BACKUPS + 1)]
+    used = [s for s in slots if s.exists()]
+    if any(filecmp.cmp(path, s, shallow=False) for s in used):
+        return
+    free = [s for s in slots if s not in used]
+    shutil.copy2(path, free[0] if free else min(slots[1:], key=lambda s: s.stat().st_mtime_ns))
+
+
+def replace_file(path: Path, write: Callable[[Path], Any]) -> None:
+    """Replace 'path' in one go with what write(tmp) produces, and keep the old and new contents in its history."""
+    if path.resolve().parent.name.endswith(".history"):
+        raise ValueError(f"{path} is an earlier version of a model and must not be changed. "
+                         "Use restore_version, or convert_model to make a copy.")
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}{path.suffix}.tmp")
+    history = History(path)
+    try:
+        write(tmp)
+        back_up(path)
+        history.sync()
+        version = history.store(tmp)
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            history.discard(version)
+            raise
+    finally:
+        tmp.unlink(missing_ok=True)
+    _written[path.resolve()] = _stamp(path)
+    history.commit(version, _running[0] if _running else "script")
+
+
+def go_to(history: History, version: int) -> None:
+    """Make a version of the history the current contents of the model file."""
+    path = history.path
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}{path.suffix}.tmp")
+    try:
+        shutil.copyfile(history.file(version), tmp)
+        back_up(path)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _written[path.resolve()] = _stamp(path)
+    _geo_cache.pop(str(path), None)
+    history.current = version
+    history.save()
 
 
 def _zread(z: zipfile.ZipFile, name: str) -> bytes:
@@ -420,6 +562,12 @@ def new_sub_header(name: str, title: str, author: str = "") -> list[str]:
 # --------------------------------------------------------------------------
 # Geometry (bounds, collisions, rendering)
 # --------------------------------------------------------------------------
+# LDraw primitives for a stud that sticks out of a part. The others (stud3, stud4, stud8, ...) are underside tubes.
+STUD_PRIMITIVE = re.compile(r"stud(a|2|2a|6|6a|9|10|13|15|17|17a|26|el|h|hl|hr|p01|2?-logo\d?)?\.dat")
+# clips, pins, axles, the holes for them and ball joints
+JOINT_PRIMITIVE = re.compile(r"(clip|connect|confric|axle|axl\dhol|axl\dend|n?peghol|beamhol|joint8)[^/]*\.dat")
+# parts that fit into others without studs or joint primitives, by the title in the part file
+FITTED_PART = re.compile(r"0 [~_=]?(Tyre|Tire|Wheel|Hinge|Turntable|Minifig|Door|Window|Glass)\b", re.IGNORECASE)
 EMPTY = (np.zeros((0, 3, 3), dtype=np.float32), np.zeros((0,), dtype=np.int64))
 
 
@@ -429,6 +577,11 @@ class Geo:
     def __init__(self, model: Model | None = None):
         self.cache: dict[tuple[str, bool], tuple[np.ndarray, np.ndarray]] = {}
         self.custom_text: dict[str, str] = {}
+        self._connectors: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._collisions: dict[tuple, tuple[float, np.ndarray | None]] = {}
+        self._solids: dict[str, studio_collide.Solid] = {}
+        self._undersides: dict[str, Underside] = {}
+        self._mirrors: dict[str, MirrorImage | None] = {}
         if model is not None and model.custom:
             with zipfile.ZipFile(model.path) as z:
                 for key, entry in model.custom.items():
@@ -492,6 +645,46 @@ class Geo:
         self.cache[ck] = res
         return res
 
+    def connectors(self, ref: str, _depth: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        """Where a part can connect, in its own coordinates.
+
+        Returns (studs, joints): studs is (n, 2, 3), the centre of each stud's base and the direction it points in;
+        joints is (n, 2, 3), the min and max corner of every clip, pin, axle, ball joint or hole for one.
+        """
+        key = norm_ref(ref)
+        if key in self._connectors:
+            return self._connectors[key]
+        studs, joints = [np.zeros((0, 2, 3))], [np.zeros((0, 2, 3))]
+        for ln in (self._text(key) or "").splitlines() if _depth <= 40 else ():
+            t = ln.split()
+            if len(t) < 15 or t[0] != "1":
+                continue
+            try:
+                v = np.array([float(x) for x in t[2:14]])
+            except ValueError:
+                continue
+            pos, rot, child = v[:3], v[3:].reshape(3, 3), norm_ref(" ".join(t[14:]))
+            base = child.rsplit("/", 1)[-1]
+            if STUD_PRIMITIVE.fullmatch(base):
+                size = np.linalg.norm(rot, axis=0)
+                if np.allclose(size, 1, atol=0.05):  # a scaled one is used as some other shape
+                    studs.append(np.array([[pos, -rot[:, 1]]]))
+            elif JOINT_PRIMITIVE.fullmatch(base):
+                b = self.bounds(child)
+                if b is not None:
+                    pts = (b[0] + CORNERS * (b[1] - b[0])) @ rot.T + pos
+                    joints.append(np.array([[pts.min(axis=0), pts.max(axis=0)]]))
+            else:
+                s, j = self.connectors(child, _depth + 1)
+                if len(s):
+                    studs.append(np.stack([s[:, 0] @ rot.T + pos, s[:, 1] @ rot.T], axis=1))
+                if len(j):
+                    pts = (j[:, None, 0] + CORNERS * (j[:, None, 1] - j[:, None, 0])) @ rot.T + pos
+                    joints.append(np.stack([pts.min(axis=1), pts.max(axis=1)], axis=1))
+        res = np.concatenate(studs), np.concatenate(joints)
+        self._connectors[key] = res
+        return res
+
     def bounds(self, ref: str, studs: bool = True) -> tuple[np.ndarray, np.ndarray] | None:
         v, _ = self.tris(ref, studs)
         if not len(v):
@@ -541,90 +734,459 @@ def model_bounds(model: Model, sub: Sub | None = None):
     return (lo, hi) if np.isfinite(lo).all() else None
 
 
-def render_png(model: Model, sub: Sub | None, azimuth: float, elevation: float,
-               width: int, height: int, highlight_ids: list[int] | None = None,
-               max_triangles: int = 1_200_000) -> bytes:
+# --------------------------------------------------------------------------
+# Connections
+# --------------------------------------------------------------------------
+# A stud has a radius of 6 LDU and is 4 high. The underside of a part holds it if, in cross-sections through the
+# stud, it has walls about 6 LDU from the stud's axis on opposite sides. This needs no list of parts: it works for
+# walls, tubes, pins and Technic holes alike, because LDraw parts are modelled to the real dimensions.
+GRIP_MIN, GRIP_MAX = 5.3, 6.7
+STUD_CUTS = (0.6, 2.0, 3.4)  # heights above the stud's base
+
+
+def cross_section(tris: np.ndarray, axis: np.ndarray, e1: np.ndarray, e2: np.ndarray, offset: float) -> np.ndarray:
+    """Cut triangles with the plane axis . p = offset; returns line segments (n, 2, 2) in the (e1, e2) plane."""
+    d = tris @ axis - offset - 1e-3  # the nudge avoids planes that run exactly through vertices
+    cut = (d.min(axis=1) < 0) & (d.max(axis=1) > 0)
+    t, d = tris[cut], d[cut]
+    if not len(t):
+        return np.zeros((0, 2, 2))
+    pts, crossed = [], []
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        k = (d[:, i] < 0) != (d[:, j] < 0)
+        f = d[:, i] / np.where(k, d[:, i] - d[:, j], 1)
+        pts.append(t[:, i] + (t[:, j] - t[:, i]) * f[:, None])
+        crossed.append(k)
+    first = np.argsort(~np.stack(crossed, axis=1), axis=1, kind="stable")[:, :2]  # the two crossed edges
+    p = np.stack(pts, axis=1)[np.arange(len(t))[:, None], first]
+    return np.stack([p @ e1, p @ e2], axis=2)
+
+
+def nearest_points(segments: np.ndarray, centre: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The point of each segment nearest to 'centre' (relative to it), and its distance."""
+    a, b = segments[:, 0] - centre, segments[:, 1] - centre
+    ab = b - a
+    length2 = (ab ** 2).sum(axis=1)
+    t = np.clip(-(a * ab).sum(axis=1) / np.where(length2 > 1e-9, length2, 1), 0, 1)
+    p = a + ab * t[:, None]
+    return p, np.hypot(p[:, 0], p[:, 1])
+
+
+Contacts = dict[tuple, list[np.ndarray]]  # (stud direction, height) -> directions in which walls touch the studs
+
+
+def stud_contacts(tris: np.ndarray, studs: np.ndarray, sections: dict) -> tuple[Contacts, bool]:
+    """Where a part with triangles 'tris' touches studs (n, 2, 3), given in the part's coordinates.
+
+    Also returns whether some stud runs into the material of the part. 'sections' caches its cross-sections.
+    """
+    contacts: Contacts = {}
+    blocked = False
+    for base, axis in studs:
+        axis = np.round(axis, 4) + 0.0
+        e1 = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis))])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(axis, e1)
+        centre = np.array([base @ e1, base @ e2])
+        near = []
+        for h in STUD_CUTS:
+            key = (*axis, round(float(base @ axis) + h, 1))
+            if key not in sections:
+                sections[key] = cross_section(tris, axis, e1, e2, key[3])
+            near.append(nearest_points(sections[key], centre))
+        if any(len(d) and d.min() < GRIP_MIN for _, d in near):
+            blocked = True
+            continue
+        if not (near[0][1] < 12).any():  # the part starts above the stud's base: a gap
+            continue
+        for h, (p, d) in zip(STUD_CUTS, near):
+            q = p[d <= GRIP_MAX]
+            if len(q):
+                contacts.setdefault((*axis, h), []).append(np.arctan2(q[:, 1], q[:, 0]))
+    return contacts, blocked
+
+
+def grips(contacts: list[Contacts]) -> bool:
+    """Do these contacts together enclose the studs, instead of only touching them on one side?"""
+    for key in {k for c in contacts for k in c}:
+        a = np.sort(np.concatenate([x for c in contacts for x in c.get(key, [])]))
+        if np.diff(np.append(a, a[0] + 2 * math.pi)).max() < math.radians(190):
+            return True
+    return False
+
+
+class Connections:
+    """Which parts of a model hold on to each other. With 'focus' (placement ids), only links of those are found."""
+
+    def __init__(self, model: Model, sub: Sub | None = None, focus: set[int] | None = None):
+        geo = geo_for(model)
+        self.parts = [f for f in model.flat(sub) if geo.bounds(f[3]) is not None]  # (color, pos, rot, ref, id)
+        n = len(self.parts)
+        boxes = [world_aabb(geo, ref, pos, rot, True) for _, pos, rot, ref, _ in self.parts]
+        self.lo = np.array([b[0] for b in boxes]).reshape(n, 3)
+        self.hi = np.array([b[1] for b in boxes]).reshape(n, 3)
+        self.stud_links: list[tuple[int, int]] = []   # (part with the studs, part held by them)
+        self.joint_links: list[tuple[int, int]] = []  # clip, pin, axle, hinge, ...: assumed, not verified
+        self.blocked: list[tuple[int, int]] = []      # (part with the stud, part it runs into)
+        wanted = np.array([focus is None or p[4] in focus for p in self.parts], dtype=bool)
+        inverse = [np.linalg.pinv(p[2]) for p in self.parts]
+        sections: dict[str, dict] = {}
+        contacts: dict[int, list[tuple[int, Contacts]]] = {}  # part -> the parts whose studs it touches
+        for i, (_, pos, rot, ref, _) in enumerate(self.parts):
+            studs = geo.connectors(ref)[0]
+            if not len(studs):
+                continue
+            base, axis = studs[:, 0] @ rot.T + pos, studs[:, 1] @ rot.T
+            tip = base + 2 * axis
+            for j in self._near(tip.min(axis=0) - 5, tip.max(axis=0) + 5, i):
+                if not (wanted[i] or wanted[j]):
+                    continue
+                _, jpos, _, jref, _ = self.parts[j]
+                local = np.stack([(base - jpos) @ inverse[j].T, axis @ inverse[j].T], axis=1)
+                inside = ((tip > self.lo[j]) & (tip < self.hi[j])).all(axis=1)
+                # a stud on the edge of a part cannot hold it, but it can run into its wall
+                edge = ((tip + 5 > self.lo[j]) & (tip - 5 < self.hi[j])).all(axis=1) & ~inside
+                cache = sections.setdefault(jref, {})
+                found, blocked = stud_contacts(geo.tris(jref)[0], local[inside], cache)
+                if found:
+                    contacts.setdefault(j, []).append((i, found))
+                if blocked or stud_contacts(geo.tris(jref)[0], local[edge], cache)[1]:
+                    self.blocked.append((i, j))
+        for j, touching in contacts.items():
+            weak = []
+            for i, found in touching:
+                if grips([found]):
+                    self.stud_links.append((i, j))
+                else:
+                    weak.append((i, found))
+            # parts without tubes may only be held by several studs together, which can belong to different parts
+            if weak and grips([found for _, found in weak]):
+                self.stud_links += [(i, j) for i, _ in weak]
+        linked = {pair for i, j in self.stud_links for pair in ((i, j), (j, i))}
+        for i, (_, pos, rot, ref, _) in enumerate(self.parts):
+            for lo, hi in geo.connectors(ref)[1]:
+                lo, hi = lo + 1, hi - 1
+                pts = (np.minimum(lo, hi) + CORNERS * np.abs(hi - lo)) @ rot.T + pos
+                for j in self._near(pts.min(axis=0), pts.max(axis=0), i):
+                    if (i, j) in linked or not (wanted[i] or wanted[j]):
+                        continue
+                    _, jpos, jrot, jref, _ = self.parts[j]
+                    v = ((geo.tris(jref)[0] @ jrot.T + jpos) - pos) @ inverse[i].T
+                    if ((v.min(axis=1) < hi) & (v.max(axis=1) > lo)).all(axis=1).any():
+                        self.joint_links.append((i, j))
+                        linked |= {(i, j), (j, i)}
+        fitted = [i for i, p in enumerate(self.parts) if FITTED_PART.match(geo._text(norm_ref(p[3])) or "")]
+        if fitted:
+            bodies = [world_aabb(geo, p[3], p[1], p[2], False) or (hi, lo)  # nothing but studs: an empty box
+                      for p, lo, hi in zip(self.parts, self.lo, self.hi)]
+            lo, hi = np.array([b[0] for b in bodies]) + 1, np.array([b[1] for b in bodies]) - 1
+            for i in fitted:
+                for j in np.nonzero(((lo < hi[i]) & (hi > lo[i])).all(axis=1))[0].tolist():
+                    if j != i and (i, j) not in linked and (wanted[i] or wanted[j]):
+                        self.joint_links.append((i, j))
+                        linked |= {(i, j), (j, i)}
+
+    def _near(self, lo, hi, skip: int) -> list[int]:
+        """Parts whose bounding box overlaps the given one."""
+        hit = ((self.lo < hi) & (self.hi > lo)).all(axis=1)
+        return [int(j) for j in np.nonzero(hit)[0] if j != skip]
+
+    def groups(self) -> list[list[int]]:
+        """Sets of parts that hang together, largest first."""
+        root = list(range(len(self.parts)))
+
+        def find(i):
+            while root[i] != i:
+                root[i] = root[root[i]]
+                i = root[i]
+            return i
+
+        for i, j in self.stud_links + self.joint_links:
+            root[find(i)] = find(j)
+        out: dict[int, list[int]] = {}
+        for i in range(len(root)):
+            out.setdefault(find(i), []).append(i)
+        return sorted(out.values(), key=lambda g: (-len(g), g[0]))
+
+    def neighbours(self, group: list[int]) -> list[int]:
+        """Parts outside the group that (almost) touch it, judged by bounding boxes."""
+        found = {j for i in group for j in self._near(self.lo[i] - 0.5, self.hi[i] + 0.5, i)}
+        return sorted(found - set(group))
+
+
+# --------------------------------------------------------------------------
+# Collisions
+# --------------------------------------------------------------------------
+COLLISION_TOLERANCE = 1.0  # LDU; parts of official assemblies overlap by less than this in 97% of the cases
+FITTED_TOLERANCE = 4.0     # the same for hands in arms, tyres on rims, turntables, ...
+
+
+def collisions(geo: Geo, parts: list[tuple], tolerance: float = COLLISION_TOLERANCE,
+               focus: set[int] | None = None) -> list[tuple[int, int, float, np.ndarray]]:
+    """Pairs of parts (pos, rot, ref) that overlap by more than 'tolerance': (index, index, depth, position).
+
+    With 'focus' (indices), only pairs with one of those. Results are remembered by the parts' relative position,
+    so repeated arrangements and later checks of the same model cost next to nothing.
+    """
+    n = len(parts)
+    boxes = [world_aabb(geo, ref, pos, rot, True) for pos, rot, ref in parts]
+    known = np.array([b is not None for b in boxes], dtype=bool)
+    lo = np.array([b[0] if b else (0, 0, 0) for b in boxes], dtype=float).reshape(n, 3)
+    hi = np.array([b[1] if b else (0, 0, 0) for b in boxes], dtype=float).reshape(n, 3) - tolerance
+    if len(geo._collisions) > 200_000:
+        geo._collisions.clear()
+    found = []
+    for i in range(n) if focus is None else sorted(focus):
+        if not known[i]:
+            continue
+        near = np.nonzero(known & ((lo < hi[i]) & (hi > lo[i])).all(axis=1))[0].tolist()
+        pos, rot, ref = parts[i]
+        inverse = np.linalg.pinv(rot)
+        for j in near:
+            if j == i or (j < i and (focus is None or j in focus)):
+                continue
+            pos2, rot2, ref2 = parts[j]
+            turn, shift = inverse @ rot2, inverse @ (np.asarray(pos2, dtype=float) - pos)
+            key = (norm_ref(ref), norm_ref(ref2), tolerance, *(np.round(turn, 4) + 0.0).flat, *(np.round(shift, 2) + 0.0))
+            if key not in geo._collisions:
+                for k in key[:2]:
+                    if k not in geo._solids:
+                        geo._solids[k] = studio_collide.Solid(geo.tris(k)[0])
+                geo._collisions[key] = studio_collide.penetration(
+                    geo._solids[key[0]], geo._solids[key[1]], turn, shift, tolerance)
+            depth, where = geo._collisions[key]
+            fitted = key[0] != key[1] and all(FITTED_PART.match(geo._text(k) or "") for k in key[:2]) if depth else False
+            if depth > (max(tolerance, FITTED_TOLERANCE) if fitted else tolerance):
+                found.append((min(i, j), max(i, j), depth, rot @ where + pos))
+    return found
+
+
+# --------------------------------------------------------------------------
+# Placing parts on studs
+# --------------------------------------------------------------------------
+class Underside(NamedTuple):
+    """Where a part sits on studs, in its own coordinates."""
+    lo: np.ndarray  # (x, z) corners of the footprint, on the stud grid
+    hi: np.ndarray
+    y: float        # height of the surface the studs start from
+    sockets: int    # studs that fit; 0 if the part does not go onto studs
+
+
+def underside(geo: Geo, ref: str) -> Underside:
+    """Find the openings for studs below a part by trying studs on every possible grid and height."""
+    key = norm_ref(ref)
+    if key not in geo._undersides:
+        geo._undersides[key] = _find_underside(geo, ref)
+    return geo._undersides[key]
+
+
+def _find_underside(geo: Geo, ref: str) -> Underside:
+    body = geo.bounds(ref, False) or geo.bounds(ref)
+    if body is None:
+        raise ValueError(f"No geometry found for {ref} in Studio's library")
+    blo, bhi = (np.asarray(b, dtype=float) for b in body)
+    tris = geo.tris(ref)[0]
+    plain = Underside(blo[[0, 2]], bhi[[0, 2]], float(bhi[1]), 0)
+    if np.prod(np.ceil((plain.hi - plain.lo) / 20)) > 300:  # baseplates and the like: slow, and flat below
+        return plain
+    flat = tris[np.ptp(tris[:, :, 1], axis=1) < 0.01]
+    area = np.abs(np.cross(flat[:, 1] - flat[:, 0], flat[:, 2] - flat[:, 0])[:, 1])
+    heights = np.round(flat[:, 0, 1], 1)
+    sections: dict = {}
+    for y in np.unique(heights)[::-1]:  # Y points down: lowest surface first
+        if y < blo[1] + 3 or area[heights == y].sum() < 30:
+            continue
+        best = None
+        for phase in ((0, 0), (0, 10), (10, 0), (10, 10)):
+            axes = [np.arange(np.floor((blo[k] - p) / 20) * 20 + p, bhi[k], 20) for k, p in zip((0, 2), phase)]
+            axes = [a[a > blo[k] + 1] for a, k in zip(axes, (0, 2))]
+            cells, contacts, blocked = [], [], 0
+            for x in axes[0]:
+                for z in axes[1]:
+                    found, hit = stud_contacts(tris, np.array([[[x, y, z], [0, -1, 0]]], dtype=float), sections)
+                    blocked += hit
+                    if found:
+                        cells.append((x, z))
+                        contacts.append(found)
+            if cells and grips(contacts) and (best is None or len(cells) - blocked > best[0]):
+                best = (len(cells) - blocked, np.array(cells))
+        if best is None:
+            continue
+        cells = best[1]
+        lo, hi = cells.min(axis=0) - 10, cells.max(axis=0) + 10
+        # Slopes and wedges are longer than their openings: cover the whole body where it ends (nearly) on the
+        # grid. Clips, handles, pins, ... that stick out are narrower or round and do not count.
+        points = tris.reshape(-1, 3)
+        for k, axis in enumerate((0, 2)):
+            for box, side, sign in ((blo, lo, -1), (bhi, hi, 1)):
+                extra = sign * (box[axis] - side[k]) / 20
+                end = np.ptp(points[np.abs(points[:, axis] - box[axis]) < 0.1], axis=0)
+                is_face = end[1] > 1 and end[2 - axis] > max(17, 0.45 * (hi[1 - k] - lo[1 - k]))
+                if round(extra) > 0 and -0.2 <= extra - round(extra) <= 0.05 and is_face:
+                    side[k] += sign * 20 * round(extra)
+        return Underside(lo, hi, float(y), len(cells))
+    return plain
+
+
+DIRECTIONS = {"up": (0, -1, 0), "down": (0, 1, 0), "front": (0, 0, -1), "back": (0, 0, 1),
+              "left": (-1, 0, 0), "right": (1, 0, 0)}
+
+
+class Surface(NamedTuple):
+    """Something to build on. Columns run along u and rows along v, counted from 'corner'; studs point along n."""
+    corner: np.ndarray
+    u: np.ndarray
+    v: np.ndarray
+    n: np.ndarray
+
+
+GROUND = Surface(np.zeros(3), np.array([1.0, 0, 0]), np.array([0, 0, 1.0]), np.array([0, -1.0, 0]))
+
+
+def stud_surface(model: Model, sub: Sub, pid: int, side: str | None) -> Surface:
+    """The studs on one side of placement 'pid' (the topmost layer of them) as a surface."""
+    geo = geo_for(model)
+    found = []  # (base, direction, rotation of the part)
+    for _, pos, rot, ref, owner in model.flat(sub):
+        if owner == pid:
+            found += [(rot @ base + pos, rot @ axis, rot) for base, axis in geo.connectors(ref)[0]]
+    if not found:
+        raise ValueError(f"Placement {pid} has no studs to build on")
+    sides = {name for name, d in DIRECTIONS.items() if any(np.dot(f[1], d) > 0.7 for f in found)}
+    if side is None:
+        side = "up" if "up" in sides or len(sides) != 1 else next(iter(sides))
+    if side not in sides:
+        raise ValueError(f"Placement {pid} has no studs on its {side!r} side, only on: {sorted(sides)}")
+    n, rot = max(((f[1], f[2]) for f in found), key=lambda f: np.dot(f[0], DIRECTIONS[side]))
+    n = n / np.linalg.norm(n)
+    bases = np.array([f[0] for f in found if np.dot(f[1], n) > 0.999])
+    bases = bases[bases @ n > (bases @ n).max() - 0.5]
+    # rows and columns follow the part's own axes, named after the nearest world directions
+    want_u = (0, 0, 1) if side in ("left", "right") else (1, 0, 0)
+    want_v = (0, 0, 1) if side in ("up", "down") else (0, -1, 0)
+    axes = [s * rot[:, k] / np.linalg.norm(rot[:, k]) for k in range(3) for s in (1, -1)]
+    axes = [a for a in axes if abs(a @ n) < 0.1]
+    u = max(axes, key=lambda a: a @ want_u)
+    v = max((a for a in axes if abs(a @ u) < 0.1), key=lambda a: a @ want_v)
+    corner = u * ((bases @ u).min() - 10) + v * ((bases @ v).min() - 10) + n * (bases[0] @ n)
+    return Surface(corner, u, v, n)
+
+
+def place_on(surface: Surface, under: Underside, column: float, row: float, facing: str | None,
+             level: float) -> tuple[np.ndarray, np.ndarray]:
+    """Position and rotation that put a part's footprint on a surface with its first corner at (column, row)."""
+    _, u, v, n = surface
+    f = -v
+    if facing is not None:
+        f = max((u, -u, v, -v), key=lambda a: np.dot(a, DIRECTIONS[facing]))
+        if np.dot(f, DIRECTIONS[facing]) < 0.5:
+            raise ValueError(f"facing {facing!r} points into or away from the surface; use a direction along it")
+    rot = np.column_stack([np.cross(n, f), -n, -f])  # the part's front, local -Z, points along f
+    corners = np.array([[x, under.y, z] for x in (under.lo[0], under.hi[0]) for z in (under.lo[1], under.hi[1])]) @ rot.T
+    pos = (surface.corner + u * (20 * column - (corners @ u).min()) + v * (20 * row - (corners @ v).min())
+           + n * (8 * level - corners[0] @ n))
+    return np.round(pos, 4) + 0.0, np.round(rot, 6) + 0.0
+
+
+class MirrorImage(NamedTuple):
+    """How to build the mirror image of a part: x = flip @ (x' - centre2) + centre maps part 'ref' onto the original."""
+    ref: str
+    flip: np.ndarray
+    centre: np.ndarray
+    centre2: np.ndarray
+
+
+FLIPS = [np.array(f, dtype=float) for f in (((-1, 0, 0), (0, 1, 0), (0, 0, 1)), ((1, 0, 0), (0, 1, 0), (0, 0, -1)),
+                                            ((0, 0, 1), (0, 1, 0), (1, 0, 0)), ((0, 0, -1), (0, 1, 0), (-1, 0, 0)))]
+
+
+def mirror_image(geo: Geo, ref: str) -> MirrorImage | None:
+    """The part itself if it is symmetric, else its left/right counterpart, else None."""
+    key = norm_ref(ref)
+    if key in geo._mirrors:
+        return geo._mirrors[key]
+
+    def shape(r):
+        b = geo.bounds(r)
+        if b is None:
+            return None
+        centre = (np.asarray(b[0], dtype=float) + b[1]) / 2
+        tris, colors = geo.tris(r)
+        points = np.column_stack([tris.reshape(-1, 3) - centre, np.repeat(colors, 3)])  # colours: prints count too
+        return centre, np.unique(np.round(points, 1), axis=0)
+
+    def covers(a, b):  # nearly every point of a has a point of b next to it
+        a = a[np.linspace(0, len(a) - 1, min(len(a), 400)).astype(int)]
+        near = [(np.abs(b - p).max(axis=1) < 0.6).any() for p in a]
+        return np.mean(near) > 0.97
+
+    result = None
+    own = shape(ref)
+    if own is not None:
+        load_parts()
+        text = _parts_by_ldraw.get(key, {}).get("description", "")
+        swapped = re.sub(r"\b(left|right)\b", lambda m: {"left": "right", "right": "left", "Left": "Right", "Right": "Left"}
+                         .get(m[0], m[0]), text, flags=re.IGNORECASE)
+        others = [p["ldraw"] for p in load_parts() if p["description"] == swapped] if swapped != text else []
+        for other in [ref] + others:
+            image = shape(other)
+            for flip in FLIPS if image else ():
+                flipped = np.column_stack([own[1][:, :3] @ flip.T, own[1][:, 3]])
+                if covers(flipped, image[1]) and covers(image[1], flipped):
+                    result = MirrorImage(other, flip, own[0], image[0])
+                    break
+            if result:
+                break
+    geo._mirrors[key] = result
+    return result
+
+
+def missing_geometry(model: Model, sub: Sub | None = None) -> dict[str, int]:
+    """Parts without geometry in Studio's library (wrong id?) and how often each is used."""
+    geo = geo_for(model)
+    counts = Counter(f[3] for f in model.flat(sub))
+    return {ref: n for ref, n in sorted(counts.items()) if geo.bounds(ref) is None}
+
+
+def model_triangles(model: Model, sub: Sub | None = None, highlight_ids: list[int] | None = None,
+                    max_triangles: int = 2_000_000) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Triangles, RGB colours, alpha and part number (one per part, submodels expanded) for studio_render.draw."""
     geo = geo_for(model)
     flat = list(model.flat(sub))
-    hl = set(highlight_ids or [])
-    studs = True
-    est = sum(len(geo.tris(ref, True)[0]) for *_, ref, _ in flat)
-    if est > max_triangles:
-        studs = False
-    vs, cs = [], []
-    for color, pos, rot, ref, pid in flat:
+    highlighted = set(highlight_ids or [])
+    studs = sum(len(geo.tris(f[3])[0]) for f in flat) <= max_triangles
+    vs, cs, ps = [np.zeros((0, 3, 3), dtype=np.float32)], [np.zeros(0, dtype=np.int64)], [np.zeros(0, dtype=np.int64)]
+    for n, (color, pos, rot, ref, pid) in enumerate(flat):
         v, c = geo.tris(ref, studs)
-        if not len(v):
-            continue
         vs.append(v @ np.asarray(rot, dtype=np.float32).T + np.asarray(pos, dtype=np.float32))
-        c = np.where(c == 16, color, c)
-        if hl:
-            c = np.where(True, -1 if pid in hl else c, c)
-        cs.append(c)
-    ss = 2
-    W, H = width * ss, height * ss
-    img = PILImage.new("RGB", (W, H), (238, 240, 243))
-    if vs:
-        V = np.concatenate(vs)
-        C = np.concatenate(cs)
-        az, el = math.radians(azimuth), math.radians(elevation)
-        # camera basis in LDraw space (Y down): look from front-right-above for positive angles
-        fwd = np.array([-math.sin(az) * math.cos(el), math.sin(el), math.cos(az) * math.cos(el)])
-        right = np.array([math.cos(az), 0.0, math.sin(az)])
-        up = np.cross(right, fwd)  # points to screen-up
-        M = np.stack([right, -up, fwd]).astype(np.float32)  # rows: screen x, screen y(down), depth
-        S = V @ M.T
-        xy = S[:, :, :2]
-        lo = xy.reshape(-1, 2).min(axis=0)
-        hi = xy.reshape(-1, 2).max(axis=0)
-        span = np.maximum(hi - lo, 1e-3)
-        scale = min((W * 0.94) / span[0], (H * 0.94) / span[1])
-        off = np.array([W, H]) / 2 - (lo + hi) / 2 * scale
-        P = xy * scale + off
-        # lighting from face normals
-        n = np.cross(V[:, 1] - V[:, 0], V[:, 2] - V[:, 0])
-        ln_ = np.linalg.norm(n, axis=1)
-        ok = ln_ > 1e-9
-        n[ok] /= ln_[ok][:, None]
-        light = np.array([0.35, -0.8, -0.5])
-        light = light / np.linalg.norm(light)
-        # two-sided: orient normal towards the camera first
-        facing = n @ fwd
-        n = np.where((facing > 0)[:, None], -n, n)
-        shade = 0.55 + 0.45 * np.clip(n @ light, 0, 1) + 0.12 * np.clip(-(n @ fwd), 0, 1) - 0.06
-        # drop degenerate / sub-pixel triangles
-        a = np.abs((P[:, 1, 0] - P[:, 0, 0]) * (P[:, 2, 1] - P[:, 0, 1])
-                   - (P[:, 2, 0] - P[:, 0, 0]) * (P[:, 1, 1] - P[:, 0, 1])) * 0.5
-        keep = ok & (a > 0.15)
-        Q = np.concatenate([P, S[:, :, 2:3] * scale], axis=2)[keep]  # screen x, y, depth
-        C, shade = C[keep], shade[keep]
-        # Painter's algorithm mis-sorts large triangles, so split them until they are small.
-        for _ in range(7):
-            e = np.maximum.reduce([np.abs(Q[:, i, :2] - Q[:, (i + 1) % 3, :2]).max(axis=1) for i in range(3)])
-            big = e > (22 if len(Q) < 150_000 else 90)
-            if not big.any():
-                break
-            B = Q[big]
-            m01, m12, m20 = (B[:, 0] + B[:, 1]) / 2, (B[:, 1] + B[:, 2]) / 2, (B[:, 2] + B[:, 0]) / 2
-            kids = np.concatenate([np.stack([B[:, 0], m01, m20], 1), np.stack([m01, B[:, 1], m12], 1),
-                                   np.stack([m20, m12, B[:, 2]], 1), np.stack([m01, m12, m20], 1)])
-            Q = np.concatenate([Q[~big], kids])
-            C = np.concatenate([C[~big], np.tile(C[big], 4)])
-            shade = np.concatenate([shade[~big], np.tile(shade[big], 4)])
-        P, depth = Q[:, :, :2], Q[:, :, 2].mean(axis=1)
-        order = np.argsort(-depth)  # far to near (painter's algorithm)
-        uniq = {int(c): (color_rgba(int(c)) if c != -1 else (255, 40, 200, 255)) for c in np.unique(C)}
-        rgb = np.array([uniq[int(c)][:3] for c in C], dtype=np.float32) * shade[:, None]
-        rgb = np.clip(rgb, 0, 255).astype(np.uint8)
-        alpha = np.array([uniq[int(c)][3] for c in C])
-        draw = ImageDraw.Draw(img, "RGBA")
-        Pl = P.reshape(-1, 6).tolist()
-        rl = rgb.tolist()
-        al = alpha.tolist()
-        for i in order.tolist():
-            r = rl[i]
-            draw.polygon(Pl[i], fill=(r[0], r[1], r[2], al[i]))
-    img = img.resize((width, height), PILImage.LANCZOS)
+        cs.append(np.full(len(v), -1) if pid in highlighted else np.where(c == 16, color, c))
+        ps.append(np.full(len(v), n))
+    codes, index = np.unique(np.concatenate(cs), return_inverse=True)
+    rgba = np.array([(255, 40, 200, 255) if c == -1 else color_rgba(int(c)) for c in codes],
+                    dtype=np.float32).reshape(-1, 4)[index]
+    return np.concatenate(vs), rgba[:, :3], rgba[:, 3], np.concatenate(ps)
+
+
+def render_views(model: Model, views: list[tuple[float, float]], width: int, height: int, sub: Sub | None = None,
+                 highlight_ids: list[int] | None = None, caption: str = "", columns: int = 0) -> PILImage.Image:
+    """Picture of a model; several (azimuth, elevation) views are put side by side, each width x height."""
+    scene = model_triangles(model, sub, highlight_ids)
+    columns = columns or min(len(views), 2 if len(views) == 4 else 3)
+    rows = (len(views) + columns - 1) // columns
+    sheet = PILImage.new("RGB", (width * columns, height * rows), (243, 243, 243))
+    # numpy releases the GIL for most of the work; one at a time for big models, to save memory
+    with ThreadPoolExecutor(3 if len(scene[0]) < 1_000_000 else 1) as pool:
+        images = list(pool.map(lambda v: studio_render.draw(*scene, *v, width, height), views))
+    for k, ((azimuth, elevation), img) in enumerate(zip(views, images)):
+        if len(views) > 1:
+            ImageDraw.Draw(img).text((6, height - 16), f"azimuth {azimuth:g}, elevation {elevation:g}", fill=(90, 90, 90))
+        sheet.paste(img, (k % columns * width, k // columns * height))
+    if caption:
+        ImageDraw.Draw(sheet).text((6, 6), caption, fill=(200, 0, 0))
+    return sheet
+
+
+def png(img: PILImage.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
@@ -644,19 +1206,62 @@ def rot_xyz(rx: float = 0, ry: float = 0, rz: float = 0) -> np.ndarray:
     return R
 
 
-def spec_rotation(spec: dict) -> np.ndarray:
-    if spec.get("rot") is not None:
-        r = np.array(spec["rot"], dtype=float)
-        if r.size != 9:
-            raise ValueError("rot must have 9 numbers (row-major 3x3 matrix)")
-        return r.reshape(3, 3)
-    return rot_xyz(spec.get("rx", 0) or 0, spec.get("ry", 0) or 0, spec.get("rz", 0) or 0)
+def vec3(name: str, v) -> np.ndarray:
+    a = np.array(v, dtype=float)
+    if a.shape != (3,) or not np.isfinite(a).all():
+        raise ValueError(f"{name} must be 3 finite numbers, got {v!r}")
+    return a
 
 
-def check_ref(model: Model, part: str) -> str:
-    """Resolve a part id or a submodel name to the reference written into the file."""
+class PartSpec(BaseModel):
+    """A part to place. Give the position as x, y, z or as pos, and the rotation as rx, ry, rz or as rot."""
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    part: str = Field(description='LDraw id from search_parts (e.g. "3001" or "3001.dat"), a BrickLink number, '
+                                  "or the name of a submodel in this file")
+    color: int | str | None = Field(None, description="LDraw colour code or colour name (default 16 for submodels, "
+                                                      "else 71 Light Bluish Gray)")
+    x: FiniteFloat = Field(0, description="Position of the part's origin in LDU, 20 per stud")
+    y: FiniteFloat = Field(0, description="LDU, 8 per plate, 24 per brick; -y is up")
+    z: FiniteFloat = Field(0, description="LDU, 20 per stud")
+    pos: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)] | None = Field(
+        None, description="[x, y, z] as returned by list_placements, instead of x, y, z")
+    rx: FiniteFloat = Field(0, description="Rotation about X in degrees; applied X, then Y, then Z")
+    ry: FiniteFloat = Field(0, description="Rotation about the vertical axis in degrees; 90 is a quarter turn")
+    rz: FiniteFloat = Field(0, description="Rotation about Z in degrees")
+    rot: Annotated[list[FiniteFloat], Field(min_length=9, max_length=9)] | None = Field(
+        None, description="Row-major 3x3 rotation matrix, instead of rx, ry, rz")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.pos is not None and (self.x or self.y or self.z):
+            raise ValueError("give either pos or x, y, z, not both")
+        if self.rot is not None:
+            if self.rx or self.ry or self.rz:
+                raise ValueError("give either rot or rx, ry, rz, not both")
+            m = np.array(self.rot).reshape(3, 3)
+            if not np.allclose(m @ m.T, np.eye(3), atol=2e-3) or np.linalg.det(m) < 0:
+                raise ValueError("rot must be a pure rotation matrix (no scaling, skewing or mirroring)")
+        return self
+
+    def position(self) -> list[float]:
+        return list(self.pos) if self.pos is not None else [self.x, self.y, self.z]
+
+    def rotation(self) -> np.ndarray:
+        return np.array(self.rot).reshape(3, 3) if self.rot is not None else rot_xyz(self.rx, self.ry, self.rz)
+
+
+def check_ref(model: Model, part: str, into: Sub) -> str:
+    """Resolve a part id or a submodel name to the reference written into submodel 'into'."""
     s = model.sub_by_ref(part)
     if s is not None:
+        if model.contains(s, into):
+            raise ValueError(f"Cannot place {s.name!r} in {into.name!r}: the submodel would contain itself")
         return s.name.lower()
     if norm_ref(part) in model.custom:
         return part
@@ -669,7 +1274,7 @@ def check_ref(model: Model, part: str) -> str:
 # --------------------------------------------------------------------------
 # Tools: catalog
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def search_parts(query: str, limit: int = 25, include_decorated: bool = False) -> list[dict]:
     """Search Studio's part catalog by description words and/or part number.
 
@@ -690,7 +1295,7 @@ def search_parts(query: str, limit: int = 25, include_decorated: bool = False) -
             for h in hits[: max(1, min(limit, 200))]]
 
 
-@mcp.tool()
+@tool
 def get_part_info(part: str) -> dict:
     """Describe a part: catalog names and its bounding box in the part's own coordinates (LDU).
 
@@ -718,7 +1323,7 @@ def get_part_info(part: str) -> dict:
     return info
 
 
-@mcp.tool()
+@tool
 def list_colors(query: str = "") -> list[dict]:
     """List Studio colours (optionally filtered by name). Use 'ldraw_code' or 'name' as the colour in other tools."""
     q = query.lower()
@@ -736,7 +1341,7 @@ def list_colors(query: str = "") -> list[dict]:
 # --------------------------------------------------------------------------
 # Tools: reading models
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def get_model_info(path: str) -> dict:
     """Summarise a Studio model (.io, .ldr or .mpd): part count, steps, submodels, bounding box, colours used."""
     m = Model.load(path)
@@ -755,6 +1360,12 @@ def get_model_info(path: str) -> dict:
         "colors": [{"color": c, "name": color_name(c), "count": n}
                    for c, n in Counter(f[0] for f in flat).most_common(15)],
     }
+    missing = missing_geometry(m)
+    if missing:
+        info["missing_geometry"] = missing
+    cycles = m.cycles()
+    if cycles:
+        info["warning"] = f"Submodels that contain themselves (skipped, remove the reference): {cycles}"
     b = model_bounds(m)
     if b:
         lo, hi = b
@@ -765,13 +1376,14 @@ def get_model_info(path: str) -> dict:
     return info
 
 
-@mcp.tool()
+@tool
 def list_placements(path: str, submodel: str = "", step: int | None = None, part: str = "",
                     color: int | str | None = None, offset: int = 0, limit: int = 100) -> dict:
     """List the parts placed in a model (or one of its submodels) with their ids, positions and rotations.
 
     Filter by building step, part id or colour. 'rot' (row-major 3x3) is omitted when it is the identity.
-    A 'part' without .dat is a reference to a submodel.
+    A 'part' without .dat is a reference to a submodel. 'part', 'color', 'pos' and 'rot' can be passed
+    to add_parts as they are.
     """
     m = Model.load(path)
     ps = m.sub(submodel).placements()
@@ -788,7 +1400,7 @@ def list_placements(path: str, submodel: str = "", step: int | None = None, part
             "placements": [p.as_dict() for p in ps[offset: offset + limit]]}
 
 
-@mcp.tool()
+@tool
 def get_parts_list(path: str, submodel: str = "") -> list[dict]:
     """Bill of materials: every part/colour combination in the model with quantities (submodels expanded)."""
     m = Model.load(path)
@@ -802,96 +1414,110 @@ def get_parts_list(path: str, submodel: str = "") -> list[dict]:
     return out
 
 
-@mcp.tool()
+MAX_VIEWS = 6
+
+
+@tool
 def render_model(path: str, azimuth: float = 35, elevation: float = 25, width: int = 900, height: int = 700,
-                 submodel: str = "", highlight_ids: list[int] | None = None) -> Image:
-    """Render a picture of the model so you can see what it looks like.
+                 submodel: str = "", highlight_ids: list[int] | None = None,
+                 views: list[list[float]] | None = None) -> Image:
+    """Render a picture of the model, with outlines around every part, so you can see what it looks like.
 
     azimuth rotates the camera around the vertical axis (0 = front, looking along +Z; 90 = from the +X side;
     180 = back); elevation is degrees above the horizon (90 = top-down, negative = from below).
+    views renders up to 6 [azimuth, elevation] pairs into one picture instead, e.g. [[0, 8], [35, 25], [90, 8], [180, 8]]
+    for front, three-quarter, side and back; the picture is at most width x height for each view and 2000 on a side.
     highlight_ids paints the given top-level placement ids bright magenta.
+    A red caption lists parts that could not be drawn because Studio's library has no geometry for them.
     """
     m = Model.load(path)
-    width, height = max(64, min(width, 2000)), max(64, min(height, 2000))
     sub = m.sub(submodel) if submodel else None
-    return Image(data=render_png(m, sub, azimuth, elevation, width, height, highlight_ids), format="png")
+    if views is None:
+        views = [[azimuth, elevation]]
+    if not 1 <= len(views) <= MAX_VIEWS or any(len(v) != 2 or not np.isfinite(v).all() for v in views):
+        raise ValueError(f"views must be 1 to {MAX_VIEWS} [azimuth, elevation] pairs")
+    columns = min(len(views), 2 if len(views) == 4 else 3)
+    rows = (len(views) + columns - 1) // columns
+    width, height = max(64, min(width, 2000 // columns)), max(64, min(height, 2000 // rows))
+    missing = missing_geometry(m, sub)
+    caption = "\n".join(["NOT DRAWN (no geometry):", *(f"{n} x {ref}" for ref, n in missing.items())]) if missing else ""
+    return Image(data=png(render_views(m, [tuple(v) for v in views], width, height, sub, highlight_ids, caption, columns)),
+                 format="png")
 
 
-@mcp.tool()
-def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limit: int = 50) -> dict:
-    """Heuristic overlap check: reports pairs of parts whose stud-less bounding boxes intersect.
+@tool
+def check_collisions(path: str, submodel: str = "", tolerance: float = COLLISION_TOLERANCE, limit: int = 50) -> dict:
+    """Find parts that occupy the same space, tested on their real shapes including studs, in any orientation.
 
-    Boxes are axis-aligned, so hollow, sloped or rotated parts can give false positives; treat the result
-    as a list of places to look at. 'id' values are top-level placement ids in the chosen (sub)model.
+    Lists the deepest overlaps first, with the approximate depth and a point ('at') where the parts meet.
+    Overlaps up to 'tolerance' LDU are ignored, as parts that fit together tightly often overlap by a hair.
+    Hollow, sloped and rotated parts are handled, so a reported pair is nearly always a mistake. Exceptions are
+    parts that sit inside another by design: pistons, springs, electric parts, animal heads. Minifigure parts,
+    tyres, hinges and turntables may overlap each other by up to 4 LDU for the same reason.
+    'id' values are top-level placement ids in the chosen (sub)model.
+    'missing_geometry' lists parts that could not be checked because Studio's library has no geometry for them.
     """
     m = Model.load(path)
+    sub = m.sub(submodel)
+    if not 0 <= tolerance < math.inf:
+        raise ValueError("tolerance must be 0 or more")
     geo = geo_for(m)
-    items, los, his = [], [], []
-    for color, pos, rot, ref, pid in m.flat(m.sub(submodel)):
-        bb = world_aabb(geo, ref, pos, rot, False)
-        if bb is None:
-            continue
-        items.append((pid, ref))
-        los.append(bb[0] + tolerance)
-        his.append(bb[1] - tolerance)
-    if not items:
-        return {"checked": 0, "overlaps": []}
-    lo, hi = np.array(los), np.array(his)
-    order = np.argsort(lo[:, 0])
-    lo, hi = lo[order], hi[order]
-    items = [items[i] for i in order]
-    pairs = []
-    total = 0
-    for i in range(len(items)):
-        j_end = np.searchsorted(lo[:, 0], hi[i, 0], side="left")
-        if j_end <= i + 1:
-            continue
-        sl = slice(i + 1, j_end)
-        hit = np.all((lo[sl] < hi[i]) & (hi[sl] > lo[i]), axis=1)
-        for j in np.nonzero(hit)[0] + i + 1:
-            total += 1
-            if len(pairs) < limit:
-                ov = np.minimum(hi[i], hi[j]) - np.maximum(lo[i], lo[j])
-                pairs.append({"a": {"id": items[i][0], "part": items[i][1]},
-                              "b": {"id": items[j][0], "part": items[j][1]},
-                              "overlap_ldu": [round(float(v) + 2 * tolerance, 2) for v in ov]})
-    return {"checked": len(items), "overlap_count": total, "overlaps": pairs}
+    parts = [f for f in m.flat(sub) if geo.bounds(f[3]) is not None]
+    hits = sorted(collisions(geo, [p[1:4] for p in parts], tolerance), key=lambda h: -h[2])
+
+    def name(i: int) -> dict:
+        return {"id": parts[i][4], "part": parts[i][3]}
+
+    missing = missing_geometry(m, sub)
+    return {"checked": len(parts), "overlap_count": len(hits),
+            "overlaps": [{"a": name(i), "b": name(j), "depth_ldu": round(depth, 1), "at": [round(float(v), 1) for v in at]}
+                         for i, j, depth, at in hits[:max(1, limit)]],
+            **({"missing_geometry": missing} if missing else {})}
 
 
-@mcp.tool()
-def check_buildability(path: str, limit: int = 20) -> dict:
-    """Check that every part is attached: studs actually seated in other parts, no floating groups.
+@tool
+def check_connections(path: str, submodel: str = "", limit: int = 30) -> dict:
+    """Check that the model holds together: finds parts and groups of parts that no stud attaches to the rest.
 
-    Also finds studs pushed into plates or tiles and overlaps of tilted parts (oriented boxes). Hinges, clips, bars,
-    balls and pins count as attached when they touch. 'id' values are top-level placement ids. Slow on big models
-    (about 10 seconds for 700 parts).
+    Studs are tested against the real shape of the part they plug into. Each entry of 'loose_groups' is a set of
+    parts that is not attached to the largest group: status 'floating' means nothing even touches it (surely wrong);
+    'touching' means it is next to the parts in 'near' but no stud holds it. That is a mistake too, unless it is a
+    connection this check does not know (e.g. a bar in a hollow stud).
+    'assumed_links' counts clips, pins, axles, ball joints, hinges, wheels, windows and minifigure parts, which are
+    taken for granted when the parts meet there.
+    'blocked_studs' lists studs that run into the wall of another part instead of its opening.
+    Ids are top-level placement ids in the chosen (sub)model; pass them to render_model(highlight_ids=...).
+    Run check_collisions as well: overlapping parts can count as connected.
     """
-    scripts = str(SKILL_DIR / "scripts")
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    import check as checker
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    con = Connections(m, sub)
+    limit = max(1, limit)
 
-    r = checker.check(str(Path(path).expanduser()))
-    ids = [pid for *_, pid in Model.load(path).flat()]
+    def name(i: int) -> dict:
+        _, pos, _, ref, pid = con.parts[i]
+        return {"id": pid, "part": ref, "pos": [round(float(v), 1) for v in pos]}
 
-    def tag(i):
-        c = (r["lo"][i] + r["hi"][i]) / 2
-        return {"id": ids[i], "part": r["items"][i][0], "center": [round(float(v), 1) for v in c]}
-    out = {"buildable": checker.ok(r), "parts": r["parts"], "stud_connections": r["connections"],
-           "assumed_joints": len(r["joints"]), "missing_parts": r["missing"],
-           "floating_groups": {"count": len(r["floating"]),
-                               "examples": [[tag(i) for i in g[:5]] for g in r["floating"][:limit]]}}
-    for key in ("stud_clashes", "overlaps", "off_grid", "maybe"):
-        out[key] = {"count": len(r[key]), "examples": [[tag(i) for i in p[:2]] for p in r[key][:limit]]}
-    for key in ("open_steps", "one_stud"):
-        out[key] = {"count": len(r[key]), "examples": [tag(i) for i in r[key][:limit]]}
-    return out
+    groups = con.groups()
+    loose = []
+    for g in groups[1:]:
+        near = con.neighbours(g)
+        loose.append({"status": "touching" if near else "floating", "size": len(g),
+                      "parts": [name(i) for i in g[:10]], "near": [name(i) for i in near[:4]]})
+    loose.sort(key=lambda g: g["status"] != "floating")
+    missing = missing_geometry(m, sub)
+    return {"checked": len(con.parts), "connected": len(groups) <= 1, "main_group_size": len(groups[0]) if groups else 0,
+            "loose_group_count": len(loose), "loose_groups": loose[:limit],
+            "assumed_links": len(con.joint_links),
+            "blocked_stud_count": len(con.blocked),
+            "blocked_studs": [{"stud_of": name(i), "runs_into": name(j)} for i, j in con.blocked[:limit]],
+            **({"missing_geometry": missing} if missing else {})}
 
 
 # --------------------------------------------------------------------------
 # Tools: design knowledge
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def get_design_guide(topic: str = "helmets", section: int = 0) -> str:
     """How to design LEGO display models the way official sets are built. Read this before building.
 
@@ -915,71 +1541,265 @@ def get_design_guide(topic: str = "helmets", section: int = 0) -> str:
 # --------------------------------------------------------------------------
 # Tools: creating and editing
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def create_model(path: str, name: str = "", author: str = "", overwrite: bool = False) -> dict:
     """Create a new, empty Studio model. 'path' should end in .io (or .ldr for plain LDraw)."""
     p = Path(path).expanduser()
     if p.suffix.lower() not in (".io", ".ldr", ".mpd"):
-        p = p.with_suffix(".io")
+        p = p.with_name(p.name + ".io")  # not with_suffix: "Falcon v1.2" would become "Falcon v1.io"
     if p.exists() and not overwrite:
         raise FileExistsError(f"{p} already exists. Pass overwrite=true to replace it.")
     p.parent.mkdir(parents=True, exist_ok=True)
-    if p.exists():
-        p.unlink()
     m = Model(p)
     title = name or p.stem
     m.subs.append(Sub(p.name, new_sub_header(title, title, author)))
-    m.save()
+    m.save(keep_entries=False)
     return {"path": str(p), "name": title}
 
 
-@mcp.tool()
-def add_parts(path: str, parts: list[dict], submodel: str = "", step: int | None = None,
-              new_step: bool = False) -> dict:
-    """Add parts to a model. Each item of 'parts' is an object:
+def _is_step(line: str) -> bool:
+    return line.split()[:2] == ["0", "STEP"]
 
-      part  - LDraw id from search_parts (e.g. "3001" or "3001.dat"), a BrickLink number,
-              or the name of a submodel in this file
-      color - LDraw colour code or colour name (default 16 for submodels, else 71 Light Bluish Gray)
-      x, y, z - position of the part's origin in LDU (20 per stud, 8 per plate, 24 per brick; -y is up)
-      rx, ry, rz - optional rotation in degrees about each axis (applied X then Y then Z);
-              ry=90 turns a part a quarter turn around the vertical axis
-      rot   - alternatively a row-major 3x3 rotation matrix (9 numbers)
 
-    Parts go at the end of the model, at the end of building step 'step', or into a fresh step when
-    new_step is true. Returns the ids given to the new placements.
-    """
-    m = Model.load(path)
-    sub = m.sub(submodel)
-    lines = []
-    for spec in parts:
-        if "part" not in spec:
-            raise ValueError("Every item needs a 'part'")
-        ref = check_ref(m, str(spec["part"]))
-        is_sub = m.sub_by_ref(ref) is not None
-        if is_sub and m.sub_by_ref(ref) is sub:
-            raise ValueError("A submodel cannot contain itself")
-        color = resolve_color(spec.get("color", 16 if is_sub else 71))
-        pos = [float(spec.get(k, 0) or 0) for k in ("x", "y", "z")]
-        lines.append(fmt_line(color, pos, spec_rotation(spec), ref))
-    if step is not None and not new_step:
-        ps = [p for p in sub.placements() if p.step == step]
+def _insert(sub: Sub, lines: list[str], step: int | None, new_step: bool) -> int:
+    """Insert placement lines as described in add_parts; returns the line number of the first."""
+    if step is not None and new_step:
+        raise ValueError("Give either step or new_step, not both")
+    ps = sub.placements()
+    if step is not None:
+        ps = [p for p in ps if p.step == step]
         if not ps:
             raise ValueError(f"Step {step} has no parts; the model has {sub.step_count()} steps")
         at = ps[-1].line + 1
         sub.lines[at:at] = lines
-    else:
-        if new_step or not any(ln.strip() == "0 STEP" for ln in sub.lines):
-            sub.lines.append("0 STEP")
-        sub.lines.extend(lines)
-        at = len(sub.lines) - len(lines)
+        return at
+    # Studio starts the first step with a STEP line too; never leave a step empty
+    in_step = any(_is_step(ln) for ln in sub.lines[ps[-1].line + 1 if ps else 0:])
+    if not in_step and (new_step or not ps):
+        sub.lines.append("0 STEP")
+    sub.lines.extend(lines)
+    return len(sub.lines) - len(lines)
+
+
+def _added(sub: Sub, at: int, count: int) -> list[Placement]:
+    return [p for p in sub.placements() if at <= p.line < at + count]
+
+
+@tool
+def add_parts(path: str, parts: list[PartSpec], submodel: str = "", step: int | None = None,
+              new_step: bool = False) -> dict:
+    """Add parts to a model at raw coordinates. To build on other parts, use place_parts instead.
+
+    Parts go at the end of the model, at the end of building step 'step', or into a fresh step when
+    new_step is true. Returns the ids given to the new placements; with 'step', the ids of all
+    placements in later steps shift up.
+    """
+    specs = [PartSpec.model_validate(p) for p in parts]  # plain dicts when called from Python
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    lines = []
+    for spec in specs:
+        ref = check_ref(m, spec.part, sub)
+        default = 71 if m.sub_by_ref(ref) is None else 16
+        color = valid_color(default if spec.color is None else spec.color)
+        lines.append(fmt_line(color, spec.position(), spec.rotation(), ref))
+    at = _insert(sub, lines, step, new_step)
     m.save()
-    new = [p for p in sub.placements() if at <= p.line < at + len(lines)]
+    new = _added(sub, at, len(lines))
     return {"added": len(lines), "ids": [p.id for p in new], "step": new[0].step if new else None,
             "total_parts": m.total_parts()}
 
 
+Direction = Literal["up", "down", "front", "back", "left", "right"]
+
+
+class PlaceSpec(BaseModel):
+    """A part to put onto the studs of another part, or on the ground."""
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    part: str = Field(description='LDraw id (e.g. "3001") or BrickLink number; not a submodel')
+    color: int | str = Field(71, description="LDraw colour code or colour name")
+    on: int | None = Field(None, description="Id of the placement (a part or a submodel) whose studs to build on")
+    on_new: int | None = Field(None, description="Instead of on: build on an earlier part of this call, 1 = the first")
+    at: Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)] = Field(
+        [0, 0], description="[column, row] of the stud under the first corner of the part. [0, 0] is the left front stud "
+                            "(on a vertical side: left bottom, or front bottom on the left and right sides). May be "
+                            "negative to overhang, or end in .5 for jumpers. Without on: studs from the origin")
+    facing: Direction | None = Field(
+        None, description="Where the part's front points: the low end of a slope, the side studs of a SNOT brick. Long "
+                          "parts run across it: left-right when facing front or back, front-back when facing left or "
+                          "right. Default front; down on vertical sides")
+    side: Direction | None = Field(None, description="Which studs of the other part to use; default up, or the only side")
+    level: FiniteFloat = Field(0, description="Plates above the studs' surface, e.g. to bridge from another part")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.on is not None and self.on_new is not None:
+            raise ValueError("give either on or on_new, not both")
+        if self.side is not None and self.on is None and self.on_new is None:
+            raise ValueError("side needs on or on_new")
+        return self
+
+
+def _new_parts_report(m: Model, sub: Sub, new: list[Placement]) -> dict:
+    """What was placed, what holds it and what looks wrong."""
+    ids = {p.id for p in new}
+    con = Connections(m, sub, ids)
+    geo = geo_for(m)
+    owner = [p[4] for p in con.parts]
+    held: dict[int, set[int]] = {i: set() for i in ids}
+    for i, j in con.stud_links + con.joint_links:
+        if owner[i] != owner[j]:
+            held.get(owner[i], set()).add(owner[j])
+            held.get(owner[j], set()).add(owner[i])
+    warnings = [f"{owner[j]}: a stud of {owner[i]} runs into its wall" for i, j in con.blocked]
+    ground = con.hi[:, 1].max(initial=-np.inf) - 0.5
+    standing = {owner[k] for k in np.nonzero(con.hi[:, 1] > ground)[0]}  # the lowest parts need nothing to hold them
+    alone = [i for i in sorted(ids) if not held[i] and i not in standing]
+    if alone:
+        warnings.append(f"not attached to anything: {alone}")
+    hits = collisions(geo, [p[1:4] for p in con.parts], focus={k for k, o in enumerate(owner) if o in ids})
+    overlaps = {tuple(sorted((owner[i], owner[j]))) for i, j, _, _ in hits if owner[i] != owner[j]}
+    if overlaps:
+        warnings.append("overlapping parts: " + ", ".join(f"{a} and {b}" for a, b in sorted(overlaps)[:20]))
+    placed = [{**{k: v for k, v in p.as_dict().items() if k in ("id", "part", "pos", "rot")},
+               "attached_to": sorted(held[p.id])} for p in new]
+    return {"ids": [p.id for p in new], "step": new[0].step if new else None, "placements": placed[:100],
+            "warnings": warnings, "total_parts": m.total_parts()}
+
+
+@tool
+def place_parts(path: str, parts: list[PlaceSpec], submodel: str = "", step: int | None = None,
+                new_step: bool = False) -> dict:
+    """Put parts onto the studs of other parts; positions and rotations are computed from the real part shapes.
+
+    Name the part to build on ('on', or 'on_new' for one placed earlier in the same call) and the stud ('at') that the
+    part's first corner covers. Without 'on' the part stands on the ground (y = 0), with 'at' in studs from the origin.
+    Example, two bricks in running bond with a slope on top that is low at the front:
+    [{"part": "3001"}, {"part": "3001", "on_new": 1, "at": [2, 0]}, {"part": "3039", "on_new": 2, "facing": "front"}]
+    Studs on the side of a part work the same way: {"part": "3024", "on": 7, "side": "front"}.
+    Returns the new placements, the ids each one is attached to, and warnings about parts that nothing holds, studs
+    that run into a wall and overlaps. step and new_step work as in add_parts.
+    """
+    specs = [PlaceSpec.model_validate(p) for p in parts]
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    geo = geo_for(m)
+    scratch = Sub(sub.name, list(sub.lines))  # new parts are appended here, so that later ones can build on them
+    count = len(sub.placements())
+    lines: list[str] = []
+    for n, spec in enumerate(specs, 1):
+        try:
+            if m.sub_by_ref(spec.part) is not None:
+                raise ValueError(f"{spec.part!r} is a submodel; use add_parts to place it")
+            ref = check_ref(m, spec.part, sub)
+            surface = GROUND
+            if spec.on is not None:
+                _select(sub, [spec.on])
+                surface = stud_surface(m, scratch, spec.on, spec.side)
+            elif spec.on_new is not None:
+                if not 1 <= spec.on_new < n:
+                    raise ValueError(f"on_new must be the number of an earlier part, 1 to {n - 1}")
+                surface = stud_surface(m, scratch, count + spec.on_new, spec.side)
+            pos, rot = place_on(surface, underside(geo, ref), *spec.at, spec.facing, spec.level)
+            lines.append(fmt_line(valid_color(spec.color), pos, rot, ref))
+            scratch.lines.append(lines[-1])
+        except ValueError as e:
+            raise ValueError(f"parts[{n}] ({spec.part}): {e}") from e
+    at = _insert(sub, lines, step, new_step)
+    m.save()
+    return _new_parts_report(m, sub, _added(sub, at, len(lines)))
+
+
+@tool
+def copy_parts(path: str, ids: list[int], count: int = 1, move: list[float] | None = None,
+               rotate: list[float] | None = None, pivot: list[float] | None = None, submodel: str = "",
+               new_step: bool = False) -> dict:
+    """Repeat placements in a row or a circle: each copy is moved and rotated once more than the one before.
+
+    count  - number of copies to add
+    move   - [dx, dy, dz] between copies, in LDU (20 per stud, 8 per plate, 24 per brick; -y is up)
+    rotate - [rx, ry, rz] degrees between copies, about 'pivot' (default [0, 0, 0]); e.g. [0, 90, 0] with count 3
+             repeats something on all four sides
+    Returns the same report as place_parts.
+    """
+    if not 1 <= count <= 500:
+        raise ValueError("count must be 1 to 500")
+    if not move and not rotate:
+        raise ValueError("Give move and/or rotate, or the copies would all be in the same place")
+    if pivot and not rotate:
+        raise ValueError("pivot only has a meaning together with rotate")
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    shift = vec3("move", move) if move else np.zeros(3)
+    centre = vec3("pivot", pivot) if pivot else np.zeros(3)
+    turn = rot_xyz(*vec3("rotate", rotate)) if rotate else np.eye(3)
+    current = [(p, np.array(p.pos, dtype=float), p.rot) for p in sorted(_select(sub, ids), key=lambda p: p.line)]
+    lines = []
+    for _ in range(count):
+        current = [(p, turn @ (pos - centre) + centre + shift, turn @ rot) for p, pos, rot in current]
+        lines += [fmt_line(p.color, pos, rot, p.ref) for p, pos, rot in current]
+    at = _insert(sub, lines, None, new_step)
+    m.save()
+    return _new_parts_report(m, sub, _added(sub, at, len(lines)))
+
+
+@tool
+def mirror_parts(path: str, ids: list[int], axis: Literal["x", "z"] = "x", at: float = 0, submodel: str = "",
+                 new_step: bool = False) -> dict:
+    """Add the mirror image of placements on the other side of a vertical plane.
+
+    axis "x" mirrors left-right about the plane x = at, "z" front-back about z = at (LDU). Parts that are not
+    symmetric are replaced by their left/right counterpart. Parts whose image is already there (those in the
+    middle) are skipped. Fails without changing anything if a part has no mirror image, e.g. printed ones.
+    Returns the same report as place_parts, and the skipped ids.
+    """
+    if not math.isfinite(at):
+        raise ValueError("at must be a finite number")
+    m = Model.load(path)
+    sub = m.sub(submodel)
+    geo = geo_for(m)
+    k = {"x": 0, "z": 2}[axis]
+    world = np.eye(3)
+    world[k, k] = -1
+    offset = np.zeros(3)
+    offset[k] = 2 * at
+
+    def spot(ref, pos, rot):
+        """Identifies a part by what it looks like in place: a symmetric part can be turned without a difference."""
+        box = world_aabb(geo, ref, pos, rot, True)
+        return (norm_ref(ref), *(np.round(np.concatenate(box)) + 0.0)) if box is not None else None
+
+    taken = {spot(p.ref, p.pos, p.rot) for p in sub.placements() if m.sub_by_ref(p.ref) is None}
+    lines, skipped, impossible = [], [], []
+    for p in sorted(_select(sub, ids), key=lambda p: p.line):
+        image = mirror_image(geo, p.ref) if m.sub_by_ref(p.ref) is None else None
+        if image is None:
+            impossible.append(f"{p.id} ({p.ref})")
+            continue
+        rot = world @ p.rot @ image.flip
+        pos = world @ (np.array(p.pos) + p.rot @ image.centre) + offset - rot @ image.centre2
+        if spot(image.ref, pos, rot) in taken:
+            skipped.append(p.id)
+        else:
+            lines.append(fmt_line(p.color, np.round(pos, 4) + 0.0, np.round(rot, 6) + 0.0, image.ref))
+    if impossible:
+        raise ValueError(f"No mirror image exists for {', '.join(impossible)}; leave them out and place them by hand"
+                         " (mirror the contents of a submodel inside it)")
+    if not lines:
+        return {"ids": [], "step": None, "placements": [], "warnings": [], "total_parts": m.total_parts(), "skipped": skipped}
+    at_line = _insert(sub, lines, None, new_step)
+    m.save()
+    return {**_new_parts_report(m, sub, _added(sub, at_line, len(lines))), "skipped": skipped}
+
+
 def _select(sub: Sub, ids: list[int]) -> list[Placement]:
+    ids = list(dict.fromkeys(ids))  # a repeated id must not be edited, copied or deleted twice
     ps = {p.id: p for p in sub.placements()}
     missing = [i for i in ids if i not in ps]
     if missing:
@@ -987,7 +1807,7 @@ def _select(sub: Sub, ids: list[int]) -> list[Placement]:
     return [ps[i] for i in ids]
 
 
-@mcp.tool()
+@tool
 def remove_parts(path: str, ids: list[int], submodel: str = "") -> dict:
     """Delete placements by id. Ids of the remaining placements shift down afterwards, so list again."""
     m = Model.load(path)
@@ -998,7 +1818,7 @@ def remove_parts(path: str, ids: list[int], submodel: str = "") -> dict:
     return {"removed": len(set(ids)), "total_parts": m.total_parts()}
 
 
-@mcp.tool()
+@tool
 def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str | None = None,
                  part: str | None = None, move: list[float] | None = None,
                  position: list[float] | None = None, rotate: list[float] | None = None,
@@ -1008,7 +1828,7 @@ def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str
       color        - recolour (LDraw code or name)
       part         - swap for another part id
       move         - [dx, dy, dz] translate by an offset in LDU
-      position     - [x, y, z] set an absolute position
+      position     - [x, y, z] set an absolute position (one part only; use move for a group)
       rotate       - [rx, ry, rz] degrees; rotates the selected parts together about 'pivot'
                      (default: the centre of their origins), like rotating a selection in Studio
       set_rotation - [rx, ry, rz] degrees; replace each part's orientation outright
@@ -1016,35 +1836,40 @@ def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str
     m = Model.load(path)
     sub = m.sub(submodel)
     sel = _select(sub, ids)
-    code = resolve_color(color) if color is not None else None
-    ref = check_ref(m, part) if part else None
-    R = rot_xyz(*rotate) if rotate else None
+    code = valid_color(color) if color is not None else None
+    ref = check_ref(m, part, sub) if part else None
+    if position and len(sel) > 1:
+        raise ValueError("position would put all selected parts on the same spot; use move, or update them one by one")
+    if pivot and not rotate:
+        raise ValueError("pivot only has a meaning together with rotate")
+    R = rot_xyz(*vec3("rotate", rotate)) if rotate else None
     if R is not None:
-        piv = np.array(pivot, dtype=float) if pivot else np.mean([p.pos for p in sel], axis=0)
+        piv = vec3("pivot", pivot) if pivot else np.mean([p.pos for p in sel], axis=0)
     for p in sel:
         pos = np.array(p.pos, dtype=float)
         rot = p.rot
         if set_rotation:
-            rot = rot_xyz(*set_rotation)
+            rot = rot_xyz(*vec3("set_rotation", set_rotation))
         if R is not None:
             pos = R @ (pos - piv) + piv
             rot = R @ rot
         if position:
-            pos = np.array(position, dtype=float)
+            pos = vec3("position", position)
         if move:
-            pos = pos + np.array(move, dtype=float)
+            pos = pos + vec3("move", move)
         sub.lines[p.line] = fmt_line(code if code is not None else p.color, pos.tolist(), rot, ref or p.ref)
     m.save()
     after = {p.id: p for p in sub.placements()}
     return {"updated": len(sel), "placements": [after[i].as_dict() for i in ids[:50]]}
 
 
-@mcp.tool()
+@tool
 def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> dict:
     """Create a submodel (a reusable group, like Studio's 'Create into Submodel').
 
     With from_ids, those placements of the main model are moved into the new submodel and replaced by a
-    single instance of it at the same place. Without, an empty submodel is created; fill it with
+    single instance of it at the same place (ids after it shift). The submodel's origin is the origin of its
+    first part, so it stays on the stud grid. Without, an empty submodel is created; fill it with
     add_parts(submodel=name) and place it with add_parts(parts=[{"part": name, ...}]).
     """
     m = Model.load(path)
@@ -1054,11 +1879,11 @@ def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> 
     result: dict[str, Any] = {"submodel": name}
     if from_ids:
         main = m.subs[0]
-        sel = _select(main, from_ids)
-        origin = np.mean([p.pos for p in sel], axis=0)
+        sel = sorted(_select(main, from_ids), key=lambda p: p.line)
+        origin = np.array(sel[0].pos)
         for p in sel:
             new.lines.append(fmt_line(p.color, (np.array(p.pos) - origin).tolist(), p.rot, p.ref))
-        first = min(p.line for p in sel)
+        first = sel[0].line
         main.lines[first] = fmt_line(16, origin.tolist(), np.eye(3), name.lower())
         for p in sorted(sel, key=lambda p: -p.line):
             if p.line != first:
@@ -1069,7 +1894,7 @@ def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> 
     return result
 
 
-@mcp.tool()
+@tool
 def add_step(path: str, after_id: int, submodel: str = "") -> dict:
     """Start a new building step right after the given placement id (splits the step it is in)."""
     m = Model.load(path)
@@ -1080,7 +1905,199 @@ def add_step(path: str, after_id: int, submodel: str = "") -> dict:
     return {"steps": sub.step_count()}
 
 
-@mcp.tool()
+# --------------------------------------------------------------------------
+# Versions
+# --------------------------------------------------------------------------
+def _differences(old: Sub, new: Sub) -> dict[str, list]:
+    """What was done to the placements of a (sub)model. Entries are placements, or (old, new) pairs."""
+    def key(p):
+        return norm_ref(p.ref), p.color, *(np.round(p.pos, 2) + 0.0), *(np.round(p.rot, 3) + 0.0).flat
+
+    def take_pairs(group):
+        """Pair up what is left on both sides by group(placement): in file order, or the nearest if some have no pair."""
+        groups: dict[Any, tuple[list, list]] = {}
+        for k, side in enumerate((left, right)):
+            for p in side:
+                groups.setdefault(group(p), ([], []))[k].append(p)
+        pairs = []
+        for ps, qs in groups.values():
+            if len(ps) != len(qs) and ps and qs:
+                far = np.linalg.norm(np.array([p.pos for p in ps])[:, None] - np.array([q.pos for q in qs]), axis=2)
+                chosen: list[tuple[int, int]] = []
+                for i, j in zip(*np.unravel_index(np.argsort(far, axis=None, kind="stable"), far.shape)):
+                    if len(chosen) == min(far.shape):
+                        break
+                    if np.isfinite(far[i, j]):
+                        chosen.append((i, j))
+                        far[i], far[:, j] = np.inf, np.inf
+                ps, qs = [ps[i] for i, _ in chosen], [qs[j] for _, j in chosen]
+            pairs += zip(ps, qs)
+        pairs.sort(key=lambda pair: pair[1].id)
+        used = {id(p) for pair in pairs for p in pair}
+        left[:], right[:] = ([p for p in side if id(p) not in used] for side in (left, right))
+        return pairs
+
+    left, right = old.placements(), new.placements()
+    same = take_pairs(key)
+    out = {
+        "recolored": take_pairs(lambda p: (key(p)[0], key(p)[2:])),
+        "replaced": take_pairs(lambda p: key(p)[2:]),
+        "moved": take_pairs(lambda p: key(p)[:2]),
+        "other_step": [(p, q) for p, q in same if p.step != q.step],
+    }
+    return {"added": right, "removed": left, **out}
+
+
+def compare(old: Model, new: Model, limit: int = 30) -> dict:
+    """The report of compare_models."""
+    def describe(kind, entry):
+        if kind in ("added", "removed"):
+            d = entry.as_dict()
+            return {k: d[k] for k in ("id", "part", "color_name", "pos")}
+        p, q = (e.as_dict() for e in entry)
+        d = {"id": q["id"], "old_id": p["id"], "part": q["part"]}
+        if kind == "moved":
+            d.update({"from": p["pos"], "to": q["pos"]})
+            if not np.allclose(entry[0].rot, entry[1].rot, atol=1e-3):
+                d["rotated"] = True
+        else:
+            field = {"recolored": "color_name", "replaced": "part", "other_step": "step"}[kind]
+            d.update({"from": p[field], "to": q[field]})
+        return d
+
+    # the main model may have another name; submodels are told apart by theirs
+    pairs = [(old.subs[0], new.subs[0])] + [(s, t) for s in old.subs[1:] for t in new.subs[1:] if s.name.lower() == t.name.lower()]
+    paired = {id(s) for pair in pairs for s in pair}
+    counts: dict[str, int] = {}
+    changes = []
+    for n, (s, t) in enumerate(pairs):
+        found = {k: v for k, v in _differences(s, t).items() if v}
+        for k, v in found.items():
+            counts[k] = counts.get(k, 0) + len(v)
+        if found:
+            changes.append({"submodel": t.name if n else "", **{k: [describe(k, e) for e in v[:limit]] for k, v in found.items()}})
+    result = {"counts": counts, "changes": changes}
+    for name, one, other in (("submodels_added", new, old), ("submodels_removed", old, new)):
+        names = [s.name for s in one.subs[1:] if id(s) not in paired]
+        if names:
+            result[name] = names
+    return {"same_parts": not counts and len(result) == 2, **result,
+            "total_parts": {"old": old.total_parts(), "new": new.total_parts()}}
+
+
+def summary(report: dict) -> str:
+    texts = [f"{n} {kind.replace('other_step', 'in another step')}" for kind, n in report["counts"].items()]
+    texts += [f"{len(report[k])} {k.replace('_', ' ')}" for k in ("submodels_added", "submodels_removed") if k in report]
+    return ", ".join(texts) or "no part changed"
+
+
+def _history(path: str) -> tuple[History, Model]:
+    m = Model.load(path)  # also checks that the file exists
+    return History(m.path), m
+
+
+def _went_to(history: History, before: Model, version: int) -> dict:
+    go_to(history, version)
+    now = Model.load(str(history.path))
+    return {"version": version, "changes": summary(compare(before, now)), "total_parts": now.total_parts()}
+
+
+@tool
+def undo(path: str, steps: int = 1) -> dict:
+    """Take back the latest edits of a model. redo brings them back.
+
+    Stops at a version that was saved outside this server, e.g. by the user in Studio. Placement ids are those of
+    the earlier version again. 'changes' says what going back did, e.g. "2 removed" after undoing add_parts.
+    """
+    if steps < 1:
+        raise ValueError("steps must be at least 1")
+    history, m = _history(path)
+    history.sync()
+    undone = [history.current, *history.earlier(steps)]
+    actions = [history.versions[n]["action"] for n in undone[:-1]]
+    return {"undone": actions, **_went_to(history, m, undone[-1])}
+
+
+@tool
+def redo(path: str, steps: int = 1) -> dict:
+    """Bring back edits that undo has taken back. Not possible any more once the model has been edited after the undo;
+    use restore_version then."""
+    if steps < 1:
+        raise ValueError("steps must be at least 1")
+    history, m = _history(path)
+    history.sync()
+    versions = history.later(steps)
+    return {"redone": [history.versions[n]["action"] for n in versions], **_went_to(history, m, versions[-1])}
+
+
+@tool
+def list_versions(path: str, limit: int = 15) -> dict:
+    """List the kept versions of a model, newest first: what made each one, when, and what changed in it.
+
+    'made_from' is the version that was edited; 'file' can be passed to any tool that reads a model, such as
+    render_model or list_placements. Up to 50 versions are kept in the folder <model>.history.
+    """
+    history, _ = _history(path)
+    versions = sorted(history.versions, reverse=True)
+    loaded: dict[int, Model] = {}
+
+    def load(n):
+        if n not in loaded:
+            loaded[n] = Model.load(str(history.file(n)))
+        return loaded[n]
+
+    rows = []
+    for n in versions[:max(1, limit)]:
+        v = history.versions[n]
+        row = {"version": n, "time": v["time"], "action": v["action"], "total_parts": load(n).total_parts()}
+        if v["parent"] in history.versions:
+            row.update(made_from=v["parent"], changes=summary(compare(load(v["parent"]), load(n))))
+        rows.append({**row, "file": str(history.file(n))})
+    return {"current": history.current, "changed_outside_since": history.changed_outside(),
+            "version_count": len(versions), "versions": rows}
+
+
+@tool
+def restore_version(path: str, version: int) -> dict:
+    """Make any kept version (see list_versions) the current model again. The present contents are kept as a version too."""
+    history, m = _history(path)
+    if version not in history.versions:
+        raise ValueError(f"No version {version}; there are {sorted(history.versions)}")
+    history.sync()
+    if version not in history.versions:  # dropped just now to make room
+        raise ValueError(f"Version {version} is no longer kept")
+    return _went_to(history, m, version)
+
+
+@tool
+def compare_models(path: str, version: int | None = None, other: str = "", limit: int = 30) -> dict:
+    """Show which parts were added, removed, moved, recolored, replaced or put into another step in a model.
+
+    By default compares with the version before the latest change; if the user has saved the model in Studio since the
+    server's last edit, that shows what the user changed. A part that was removed while the same one was added
+    elsewhere counts as moved. 'version' compares with a certain version (see
+    list_versions), 'other' with another model file instead. 'id' values are those in 'path', 'old_id' and the ids
+    under 'removed' those in the older version. Pass new ids to render_model(highlight_ids=...) to see them.
+    """
+    if version is not None and other:
+        raise ValueError("Give either version or other, not both")
+    history, new = _history(path)
+    if other:
+        old, name = Model.load(other), {"compared_with": other}
+    else:
+        if version is None:
+            version = history.current
+            if version is not None and not history.changed_outside():
+                version = history.versions[version]["parent"]
+            if version not in history.versions:
+                raise ValueError("No earlier version is kept; pass 'version' or 'other'")
+        elif version not in history.versions:
+            raise ValueError(f"No version {version}; there are {sorted(history.versions)}")
+        old, name = Model.load(str(history.file(version))), {"compared_with": version}
+    return {**name, **compare(old, new, max(1, limit))}
+
+
+@tool
 def convert_model(source: str, destination: str, overwrite: bool = False) -> dict:
     """Convert between Studio .io and LDraw .ldr/.mpd (e.g. import an LDraw file as a new .io, or export one)."""
     src = Model.load(source)
@@ -1091,10 +2108,8 @@ def convert_model(source: str, destination: str, overwrite: bool = False) -> dic
         raise FileExistsError(f"{dst} already exists. Pass overwrite=true to replace it.")
     dst.parent.mkdir(parents=True, exist_ok=True)
     if src.is_io and dst.suffix.lower() == ".io":
-        shutil.copy2(src.path, dst)
+        replace_file(dst, lambda tmp: shutil.copyfile(src.path, tmp))
         return {"path": str(dst), "total_parts": src.total_parts()}
-    if dst.exists():
-        dst.unlink()
     out = Model(dst)
     out.subs = src.subs
     if out.is_io:
@@ -1102,12 +2117,12 @@ def convert_model(source: str, destination: str, overwrite: bool = False) -> dic
         if not any(ln.startswith("0 NumOfBricks:") for ln in out.subs[0].lines):
             n = next((i for i, ln in enumerate(out.subs[0].lines) if ln.split()[:1] == ["1"]), len(out.subs[0].lines))
             out.subs[0].lines.insert(n, "0 NumOfBricks:  0")
-    out.save()
+    out.save(keep_entries=False)
     note = "Custom parts stored inside the .io are not included in LDraw output." if src.custom and not out.is_io else ""
     return {"path": str(dst), "total_parts": out.total_parts(), **({"note": note} if note else {})}
 
 
-@mcp.tool()
+@tool
 def open_in_studio(path: str) -> dict:
     """Open a model in the BrickLink Studio application so the user can see and continue editing it."""
     p = Path(path).expanduser().resolve()

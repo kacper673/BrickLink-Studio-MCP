@@ -38,9 +38,9 @@ r.set(-10, -4, -4, 3, 0).cut(-4, -3, -4, 3, 1)
 
 if __name__ == "__main__":
     h.build()
-    # cheek plates on brick hinges, turned back 20 degrees
+    # cheek plates on brick hinges, turned back 10 degrees
     s = len(m.items)
-    c = f.frame.joint("3937", DBG, 1, 0, 2, "+u", "6134", DBG, -20)
+    c = f.frame.joint("3937", DBG, 1, 0, 2, "+u", "6134", DBG, -10)
     c.put("11212", GREEN, -1, 0, 0)               # u runs up the face, v away from the nose
     c.put("3021", GREEN, -1, 0, 1)
     for u in (-1, 0, 1):

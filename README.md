@@ -11,7 +11,7 @@ files directly and uses the part and colour tables and the LDraw geometry librar
 ![Vision bust built by script: front, three-quarter, side and back views](docs/images/vision-bust.png)
 
 *A Vision bust designed entirely by an agent with this server and the [`lego-studio-design`](skills/lego-studio-design/SKILL.md) skill,
-rendered with the skill's outline renderer.*
+rendered with the outline renderer that `render_model` now uses.*
 
 ## Requirements
 
@@ -37,13 +37,21 @@ pip install -r requirements.txt
 
 ### Claude Desktop / Claude Code
 
-Add to your MCP config (`claude_desktop_config.json`) or use `claude mcp add`:
+Use the Python of the virtual environment created above; the system `python` does not have the dependencies.
+
+Claude Code:
+
+```bash
+claude mcp add bricklink-studio --env "STUDIO_DIR=C:\Program Files\Studio 2.0" -- "C:\path\to\BrickLink-Studio-MCP\.venv\Scripts\python.exe" "C:\path\to\BrickLink-Studio-MCP\server.py"
+```
+
+Claude Desktop (`claude_desktop_config.json`):
 
 ```json
 {
   "mcpServers": {
     "bricklink-studio": {
-      "command": "python",
+      "command": "C:\\path\\to\\BrickLink-Studio-MCP\\.venv\\Scripts\\python.exe",
       "args": ["C:\\path\\to\\BrickLink-Studio-MCP\\server.py"],
       "env": { "STUDIO_DIR": "C:\\Program Files\\Studio 2.0" }
     }
@@ -57,16 +65,31 @@ Add to your MCP config (`claude_desktop_config.json`) or use `claude mcp add`:
 |------|--------------|
 | `search_parts`, `get_part_info`, `list_colors` | Browse Studio's part and colour catalog |
 | `get_model_info`, `list_placements`, `get_parts_list` | Inspect a model |
-| `render_model` | Render a PNG preview from any angle |
-| `check_collisions` | Find overlapping parts |
-| `check_buildability` | Find parts that no stud or joint holds, stud clashes, overlaps of tilted parts |
+| `render_model` | Render a PNG with part outlines, from one or several angles at once |
+| `check_collisions` | Find parts that run into each other, tested on their real shapes in any orientation |
+| `check_connections` | Find parts that no stud holds, and studs that run into a wall |
 | `get_design_guide` | How official-style helmets, masks, heads and other display models are designed |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
-| `add_parts`, `update_parts`, `remove_parts` | Edit placements |
+| `place_parts` | Put parts onto the studs of other parts; the server computes positions and says what holds them |
+| `copy_parts`, `mirror_parts` | Repeat parts in a row or circle / add their mirror image, swapping left and right parts |
+| `add_parts`, `update_parts`, `remove_parts` | Edit placements by coordinates |
 | `create_submodel`, `add_step` | Structure the model and build steps |
+| `undo`, `redo`, `list_versions`, `restore_version` | Take back edits, or return to any earlier version |
+| `compare_models` | Show what changed since a version (e.g. what you did in Studio), or between two files |
 | `open_in_studio` | Open the model in Studio |
 
-Units are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
+With `place_parts` an assistant names a part and a stud instead of computing coordinates:
+
+```json
+[{"part": "3001", "color": "Red"},
+ {"part": "3001", "color": "Red", "on_new": 1, "at": [2, 0]},
+ {"part": "3039", "color": "Red", "on_new": 2, "facing": "front"}]
+```
+
+This is a 2×4 brick on the ground, a second one on top of it shifted by two studs, and a slope on that, low end to the
+front. Studs on the side of a brick work the same way (`"side": "front"`).
+
+Everything else uses LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
 
 ## Agent skill: `lego-studio-design`
 
@@ -85,11 +108,27 @@ The tools that come with it:
 
 - `scripts/helmet.py`: stand, core and panels; turns a solid shape into bonded plates, tiles and curved slopes
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand, with mirroring and hinges
-- `scripts/check.py`: finds parts that no stud holds, stud clashes and overlaps
-- `scripts/viz.py`: a depth-buffered renderer with outlines, and a part-shape profiler
+- `scripts/check.py`: the connection and collision checks in one report, plus gaps under curved slopes and parts on a single stud
+- `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
 - `examples/`: `build_chief.py`, `build_deadpool.py`, `build_recipes.py` and the full bust `build_vision.py`
 
-To use it in Claude Code, copy or link the folder into `.claude/skills/` of your project (or `~/.claude/skills/`).
+To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link
+the scripts find `server.py` in this repository by themselves:
+
+```powershell
+# Windows (PowerShell), run in the repository folder
+New-Item -ItemType Directory -Force "$HOME\.claude\skills"
+New-Item -ItemType Junction -Path "$HOME\.claude\skills\lego-studio-design" -Target "$PWD\skills\lego-studio-design"
+```
+
+```bash
+# Linux/macOS, run in the repository folder
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/lego-studio-design" ~/.claude/skills/
+```
+
+If you copy the folder instead, set the environment variable `BRICKLINK_STUDIO_MCP_DIR` to this repository's folder.
+Either way, the scripts need the Python environment from [Installation](#installation).
 
 ![Close-up of the head from four angles](docs/images/vision-head.png)
 
@@ -97,8 +136,20 @@ To use it in Claude Code, copy or link the folder into `.claude/skills/` of your
 
 ## Safety
 
-- The first time an `.io` file is modified, a `.io.bak` backup is created next to it.
+- Every version is kept in the folder `<file>.history` next to the model (the latest 50, up to 200 MB), as normal model
+  files. `undo` never goes back past a version you saved yourself, e.g. in Studio; only `restore_version` does. You can
+  delete the folder at any time.
+- A version the running server did not write itself (e.g. one you saved in Studio) is also kept as `<file>.bak`, then
+  `.bak2` … `.bak10`. `.bak` is never overwritten; after ten, the oldest of the others is reused.
 - Tools read and write any path the server process can access. Only connect it to assistants you trust.
+
+## Tests
+
+```bash
+python -m unittest discover tests
+```
+
+The tests use a tiny generated part library, so Studio does not need to be installed.
 
 ## License
 
