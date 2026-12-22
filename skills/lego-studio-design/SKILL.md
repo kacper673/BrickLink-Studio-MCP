@@ -21,17 +21,22 @@ What works:
 3. Place parts with a small "frame" library so no part origin is ever computed by hand (section 4).
 4. Look at every change with a real depth-buffered render with outlines (section 5). Iterate one feature at a time.
 
-Files in this skill (paths relative to this folder; the MCP server is `server.py` at the repo root):
+Files in this skill (paths relative to this folder):
 
 | File | Purpose |
 |---|---|
 | `scripts/lego.py` | Placement library: `Model`, `Frame`, `world()`, collision check |
-| `scripts/viz.py` | Renderer with outlines, and a part-shape profiler |
+| `scripts/viz.py` | Renderer with outlines for `.io`, `.ldr` and `.mpd`, and a part-shape profiler |
+| `scripts/find_server.py` | Locates and imports the MCP server; used by the two scripts above |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |
-| `../../server.py` | The Studio MCP server; importable as a Python module |
 
-Copy `examples/build_vision.py` as the starting point for a new model and keep it next to `scripts/`
-(or adjust its `sys.path` line). `scripts/` finds `server.py` two folders up.
+Copy `examples/build_vision.py` as the starting point for a new model and keep it in `examples/`
+(or adjust its `sys.path` line).
+
+The scripts import `server.py` of the BrickLink-Studio-MCP repository, so run them with the Python that has its
+`requirements.txt` installed (normally the repository's `.venv`). They find it by themselves when this skill folder is
+in the repository or linked from it. If the folder was copied elsewhere, set `BRICKLINK_STUDIO_MCP_DIR` to the
+repository folder. `STUDIO_DIR` must point to Studio if it is not in the default location.
 
 ## 2. How the official busts are built (sets 76326 Iron Spider-Man, 76327 Iron Man MK4)
 
@@ -84,12 +89,12 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 
 ## 5. Tooling
 
-- **The MCP server is importable.** `import server` gives `get_part_info`, `search_parts`, `convert_model`,
+- **The MCP server is importable.** `from find_server import server` (in `scripts/`) gives `get_part_info`, `search_parts`, `convert_model`,
   `color_rgba`, and `_lib_geo.tris(part, studs)` for raw triangles. Calling these from a script is far faster than
   one tool call per part.
 - **The MCP `render_model` is not good enough to judge a sculpt.** It uses a painter's algorithm with no outlines.
   `viz.py` does a numpy depth-buffer render with outlines on part boundaries, creases and depth jumps:
-  `python scripts/viz.py render model.ldr out.png 0,8 32,15 90,8 150,15`
+  `python scripts/viz.py render model.io out.png 0,8 32,15 90,8 150,15`
 - **Renderer speed:** subdivide large triangles until they fit a ~14 px box, bucket triangles by bounding-box size,
   use float32, no supersampling. About 8 s per view for ~250 parts with studs.
 - **Part profiler:** `python scripts/viz.py profile 15068 11477 …` prints the bounding box and a top-height map on a 10 LDU
@@ -98,7 +103,8 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
   It gives false positives for a small part in the open corner of a quarter-round part, and it says nothing about
   whether a part is actually held by a stud.
 - **PDF instructions:** the Read tool needs poppler, which may be missing. PyMuPDF (`fitz`) renders pages; tile four
-  pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`, script in another folder.
+  pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`
+  (Python 3.11+), script in another folder.
 - On Windows the Python user site-packages are disabled by `-I`; use `-P` if you need installed packages.
 
 ## 6. Part geometry reference (verified with the profiler)

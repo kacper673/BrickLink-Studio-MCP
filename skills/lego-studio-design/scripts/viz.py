@@ -1,36 +1,29 @@
 """Depth-buffered renderer with part outlines, plus a part-shape profiler.
 
-  python viz.py render model.ldr out.png [az,el ...]     -> contact sheet of views
+  python viz.py render model.io out.png [az,el ...]      -> contact sheet of views (.io, .ldr or .mpd)
   python viz.py profile 15068 11477 ...                  -> bounds + top-height maps
 """
 import math
 import sys
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2]))  # repo root, where server.py lives
-import server  # noqa: E402
+from find_server import server
 
 GEO = server._lib_geo
 
 
-def read_ldr(path):
-    out = []
-    for ln in Path(path).read_text(encoding="utf-8").splitlines():
-        t = ln.split()
-        if len(t) >= 15 and t[0] == "1":
-            v = [float(x) for x in t[2:14]]
-            out.append((int(t[1]), np.array(v[0:3]), np.array(v[3:12]).reshape(3, 3), " ".join(t[14:])))
-    return out
+def read_model(path):
+    """Every part of a .io, .ldr or .mpd file (submodels expanded), and the geometry source to draw it with."""
+    m = server.Model.load(str(path))
+    return [(color, pos, rot, ref) for color, pos, rot, ref, _ in m.flat()], server.geo_for(m)
 
 
-def gather(placements, studs=True):
+def gather(placements, studs=True, geo=GEO):
     vs, cs, ids = [], [], []
     for pid, (color, pos, rot, ref) in enumerate(placements):
-        v, c = GEO.tris(ref, studs)
+        v, c = geo.tris(ref, studs)
         if not len(v):
             print("!! no geometry for", ref)
             continue
@@ -158,8 +151,9 @@ def render_view(V, C, PID, az, el, W, H, ss=1, bounds=None):
     return im
 
 
-def render_sheet(ldr, out, views, W=620, H=720, cols=None, studs=True):
-    V, C, PID = gather(read_ldr(ldr), studs)
+def render_sheet(model, out, views, W=620, H=720, cols=None, studs=True):
+    placements, geo = read_model(model)
+    V, C, PID = gather(placements, studs, geo)
     cols = cols or min(len(views), 4)
     rows = (len(views) + cols - 1) // cols
     sheet = Image.new("RGB", (W * cols, H * rows), (243, 243, 243))

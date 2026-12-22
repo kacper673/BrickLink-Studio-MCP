@@ -8,14 +8,11 @@ normal N that studs point along.  Parts are placed by the min corner of their
 footprint in (u, v) studs and their base height w in plates above the surface,
 so no part origin ever has to be worked out by hand.
 """
-import sys
 from pathlib import Path
 
 import numpy as np
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[2]))  # repo root, where server.py lives
-import server  # noqa: E402
+from find_server import server
 
 GEO = server._lib_geo
 CORNERS = np.array([[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], dtype=float)

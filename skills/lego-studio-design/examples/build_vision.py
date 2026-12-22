@@ -2,7 +2,8 @@
 studs-out cores for head and torso, every visible face clad in curved slopes and tiles,
 a 4x4 brick pedestal on a turntable.
 
-    python build_vision.py            -> Vision_Bust.ldr / .io, collision report
+    python build_vision.py            -> Vision_Bust.ldr, collision report
+    python build_vision.py --io       -> also Vision_Bust.io
 """
 import os
 import sys

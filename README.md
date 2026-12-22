@@ -36,13 +36,21 @@ pip install -r requirements.txt
 
 ### Claude Desktop / Claude Code
 
-Add to your MCP config (`claude_desktop_config.json`) or use `claude mcp add`:
+Use the Python of the virtual environment created above; the system `python` does not have the dependencies.
+
+Claude Code:
+
+```bash
+claude mcp add bricklink-studio --env "STUDIO_DIR=C:\Program Files\Studio 2.0" -- "C:\path\to\BrickLink-Studio-MCP\.venv\Scripts\python.exe" "C:\path\to\BrickLink-Studio-MCP\server.py"
+```
+
+Claude Desktop (`claude_desktop_config.json`):
 
 ```json
 {
   "mcpServers": {
     "bricklink-studio": {
-      "command": "python",
+      "command": "C:\\path\\to\\BrickLink-Studio-MCP\\.venv\\Scripts\\python.exe",
       "args": ["C:\\path\\to\\BrickLink-Studio-MCP\\server.py"],
       "env": { "STUDIO_DIR": "C:\\Program Files\\Studio 2.0" }
     }
@@ -72,10 +80,26 @@ how official LEGO busts are built (studs-out core, curved cladding), SNOT coordi
 and sculpting and process lessons. It also ships the tools that made it work:
 
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand
-- `scripts/viz.py`: a depth-buffered renderer with outlines, and a part-shape profiler
+- `scripts/viz.py`: a depth-buffered renderer with outlines for `.io`, `.ldr` and `.mpd`, and a part-shape profiler
 - `examples/build_vision.py`: the full bust as a worked example
 
-To use it in Claude Code, copy or link the folder into `.claude/skills/` of your project (or `~/.claude/skills/`).
+To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link
+the scripts find `server.py` in this repository by themselves:
+
+```powershell
+# Windows (PowerShell), run in the repository folder
+New-Item -ItemType Directory -Force "$HOME\.claude\skills"
+New-Item -ItemType Junction -Path "$HOME\.claude\skills\lego-studio-design" -Target "$PWD\skills\lego-studio-design"
+```
+
+```bash
+# Linux/macOS, run in the repository folder
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/lego-studio-design" ~/.claude/skills/
+```
+
+If you copy the folder instead, set the environment variable `BRICKLINK_STUDIO_MCP_DIR` to this repository's folder.
+Either way, the scripts need the Python environment from [Installation](#installation).
 
 ![Close-up of the head from four angles](docs/images/vision-head.png)
 
