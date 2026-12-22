@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import filecmp
 import functools
+import html
 import io
 import json
 import math
@@ -29,6 +30,7 @@ import numpy as np
 from PIL import Image as PILImage, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
+import rebrickable
 import studio_collide
 import studio_render
 from studio_history import History
@@ -1412,6 +1414,67 @@ def get_parts_list(path: str, submodel: str = "") -> list[dict]:
         out.append({"part": ref, "bricklink": cat.get("bl", ""), "description": cat.get("description", ""),
                     "color": color, "color_name": color_name(color), "quantity": n})
     return out
+
+
+def _shop_ids(ref: str, color: int, shop: str) -> tuple[str, str, str]:
+    """Part number and colour id of a part in a shop's catalogue, and why it cannot be ordered there ("" if it can)."""
+    key = norm_ref(ref)
+    moved = None if key in _parts_by_ldraw else re.match(r"0 ~Moved to (\S+)", _lib_geo._text(key) or "")
+    cat = _parts_by_ldraw.get(norm_ref(moved[1]) + ".dat" if moved else key)
+    c = _color_by_ldraw.get(color)
+    if cat is None:
+        return "", "", "not in Studio's part catalogue"
+    if shop == "bricklink":
+        number, code = cat["bl"], c["bricklink_code"] if c else ""
+        if not number:
+            return "", "", "no BrickLink number"
+    else:
+        number = rebrickable.part_number(Path(cat["ldraw"]).stem)
+        code = str(rebrickable.color_id(color, c["bricklink_name"], c["ldraw_name"], c["name"]) if c else "")
+    return number, code, "" if code.isdigit() else f"no {'BrickLink' if shop == 'bricklink' else 'Rebrickable'} colour"
+
+
+@tool
+def export_parts_list(path: str, destination: str, condition: Literal["any", "new", "used"] = "any", submodel: str = "",
+                      overwrite: bool = False) -> dict:
+    """Write the model's parts list to a file for ordering the bricks.
+
+    destination ending in .xml - a BrickLink wanted list: on bricklink.com, Wanted List > Upload > "Upload BrickLink XML
+                                 format", paste the contents of the file. 'condition' applies to this format only.
+    destination ending in .csv - a parts list for Rebrickable (Part, Color, Quantity).
+    Nothing is uploaded or ordered. 'not_exported' lists parts that the shop's catalogue has no number or colour for,
+    e.g. custom parts; tell the user about them.
+    """
+    dst = Path(destination).expanduser()
+    shop = {".xml": "bricklink", ".csv": "rebrickable"}.get(dst.suffix.lower())
+    if shop is None:
+        raise ValueError("destination must end in .xml (BrickLink) or .csv (Rebrickable)")
+    if shop == "rebrickable" and condition != "any":
+        raise ValueError("condition is only possible in a BrickLink list (.xml)")
+    if dst.exists() and not overwrite:
+        raise FileExistsError(f"{dst} already exists. Pass overwrite=true to replace it.")
+    items: Counter = Counter()
+    skipped = []
+    for row in get_parts_list(path, submodel):
+        number, code, problem = _shop_ids(row["part"], row["color"], shop)
+        if problem:
+            skipped.append({**{k: row[k] for k in ("part", "description", "color_name", "quantity")}, "reason": problem})
+        else:
+            items[number, int(code)] += row["quantity"]  # several LDraw parts can be one part in the shop
+    if not items:
+        raise ValueError("There are no parts to export" + (f"; not exported: {skipped[:10]}" if skipped else ""))
+    rows = sorted(items.items())
+    if shop == "bricklink":
+        wanted = {"any": "", "new": "<CONDITION>N</CONDITION>", "used": "<CONDITION>U</CONDITION>"}[condition]
+        # BrickLink does not accept an XML declaration
+        lines = ["<INVENTORY>", *(f"<ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>{html.escape(number)}</ITEMID><COLOR>{code}</COLOR>"
+                                  f"<MINQTY>{n}</MINQTY>{wanted}</ITEM>" for (number, code), n in rows), "</INVENTORY>"]
+    else:
+        lines = ["Part,Color,Quantity", *(f"{number},{code},{n}" for (number, code), n in rows)]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    return {"path": str(dst), "format": shop, "lots": len(rows), "total_parts": sum(items.values()),
+            "not_exported_parts": sum(s["quantity"] for s in skipped), "not_exported": skipped}
 
 
 MAX_VIEWS = 6

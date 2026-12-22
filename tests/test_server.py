@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -403,6 +404,70 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((r["counts"], r["changes"][0]["added"][0]["pos"]), ({"added": 1}, [40, 0, 0]))
         with self.assertRaisesRegex(ValueError, "not both"):
             server.compare_models(path, version=1, other=path)
+
+    # ---- parts lists for shops --------------------------------------------
+    def export(self, *parts, name="list.xml", **kwargs):
+        """Export a model with parts (LDraw id, colour code), whether or not the tools would accept them."""
+        self.path = self.dir / "e.ldr"
+        self.path.write_text("0 x\n" + "".join(f"1 {c} 0 0 0 {IDENTITY} {p}.dat\n" for p, c in parts), encoding="utf-8")
+        r = server.export_parts_list(str(self.path), str(self.dir / name), overwrite=True, **kwargs)
+        return r, (self.dir / name).read_text(encoding="utf-8")
+
+    def test_bricklink_wanted_list(self):
+        r, text = self.export(("3005", 71), ("3005", 71), ("nose_l", 71))
+        self.assertTrue(text.startswith("<INVENTORY>"))  # BrickLink rejects an XML declaration
+        items = [{e.tag: e.text for e in item} for item in ET.fromstring(text)]
+        self.assertEqual(items, [{"ITEMTYPE": "P", "ITEMID": "3005", "COLOR": "86", "MINQTY": "2"},
+                                 {"ITEMTYPE": "P", "ITEMID": "nose_l", "COLOR": "86", "MINQTY": "1"}])
+        self.assertEqual((r["format"], r["lots"], r["total_parts"], r["not_exported"]), ("bricklink", 2, 3, []))
+        for condition, code in ("new", "N"), ("used", "U"):
+            _, text = self.export(("3005", 71), condition=condition)
+            self.assertEqual(ET.fromstring(text).findtext("ITEM/CONDITION"), code)
+
+    def test_parts_that_cannot_be_ordered_are_reported(self):
+        r, text = self.export(("3005", 71), ("cup", 71), ("cup", 71), ("3005", 36))
+        self.assertEqual((r["total_parts"], r["not_exported_parts"], len(ET.fromstring(text))), (1, 3, 1))
+        self.assertEqual({(s["part"], s["quantity"], s["reason"]) for s in r["not_exported"]},
+                         {("cup.dat", 2, "not in Studio's part catalogue"), ("3005.dat", 1, "no BrickLink colour")})
+        before = (self.dir / "list.xml").read_bytes()
+        with self.assertRaisesRegex(ValueError, "no parts to export; not exported: .*cup.dat"):
+            self.export(("cup", 71))
+        self.assertEqual((self.dir / "list.xml").read_bytes(), before)
+
+    def test_one_shop_part_for_several_ldraw_parts(self):
+        server.load_parts()
+        with mock.patch.dict(server._parts_by_ldraw["nose_l.dat"], bl="3005"):
+            r, text = self.export(("3005", 71), ("nose_l", 71))
+        self.assertEqual((r["lots"], ET.fromstring(text).findtext("ITEM/MINQTY")), (1, "2"))
+
+    def test_rebrickable_list_uses_its_color_ids(self):
+        r, text = self.export(("3005", 71), ("3005", 71), ("nose_l", 71), name="list.csv")
+        self.assertEqual((r["format"], text), ("rebrickable", "Part,Color,Quantity\n3005,71,2\nnose_l,71,1\n"))
+        for code, name, want in (
+            (326, "Yellowish Green", 158), (330, "Olive Green", 326), (41, "Trans-Medium Blue", 143),
+            (43, "Trans_Light_Blue", 41), (353, "Coral", 1050), (256, "Rubber_Black", 0), (89, "Blue-Violet", 89),
+            (360, "Satin Trans-Clear", 1055), (72, "Dark_Bluish_Grey", 72), (493, "Magnet", None),
+        ):
+            with self.subTest(name):
+                self.assertEqual(server.rebrickable.color_id(code, "", name), want)
+        self.assertEqual([server.rebrickable.part_number(p) for p in ("2436b", "3069b", "3001")], ["2436", "3069b", "3001"])
+
+    def test_renamed_parts_are_exported_under_the_new_number(self):
+        file = Path(_studio.name) / "ldraw" / "parts" / "old1.dat"
+        file.write_text(f"0 ~Moved to 3005\n1 16 0 0 0 {IDENTITY} 3005.dat\n", encoding="utf-8")
+        self.addCleanup(file.unlink)
+        with mock.patch.object(server, "_lib_index", None), mock.patch.object(server, "_lib_geo", server.Geo()):
+            r, text = self.export(("old1", 71), ("3005", 71))
+        self.assertEqual((r["lots"], r["not_exported"], ET.fromstring(text).findtext("ITEM/MINQTY")), (1, [], "2"))
+
+    def test_export_does_not_overwrite_by_accident(self):
+        path = self.model(0)
+        for name, message, kwargs in (("m.io", "must end in", {"overwrite": True}), ("a.csv", "condition", {"condition": "new"})):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                server.export_parts_list(path, str(self.dir / name), **kwargs)
+        server.export_parts_list(path, str(self.dir / "new" / "a.xml"))
+        with self.assertRaises(FileExistsError):
+            server.export_parts_list(path, str(self.dir / "new" / "a.xml"))
 
     # ---- add_parts input --------------------------------------------------
     def assertRejected(self, message, fn, *args, **kwargs):
