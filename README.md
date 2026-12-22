@@ -116,7 +116,7 @@ The tools that come with it:
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand, with mirroring and hinges
 - `scripts/check.py`: the connection and collision checks in one report, plus gaps under curved slopes and parts on a single stud
 - `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
-- `examples/`: `build_chief.py`, `build_deadpool.py`, `build_recipes.py` and the full bust `build_vision.py`
+- `examples/`: `build_chief.py`, `build_deadpool.py`, `build_galactus.py`, `build_recipes.py` and the full bust `build_vision.py`
 
 To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link
 the scripts find `server.py` in this repository by themselves:

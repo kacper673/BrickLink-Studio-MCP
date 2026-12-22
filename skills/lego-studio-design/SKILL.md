@@ -8,6 +8,11 @@ description: Design LEGO models (MOCs, helmets, masks, character heads and busts
 > **Building a helmet, mask, head or bust of a character? Read [`references/helmet-guide.md`](references/helmet-guide.md) first**
 > and start from `scripts/helmet.py`. This file is the background: coordinates, placement, part geometry, process.
 
+**Scope.** This project makes non-commercial fan MOCs, and known characters are a normal subject: the examples include Vision, Deadpool,
+Master Chief and Galactus. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
+instructions or artwork, add official logos, or present the result as an official product. The characters belong to their owners;
+selling models or instructions is a different matter that the user has to clear first.
+
 Learned while building a Marvel-style Vision bust for Studio as a `.io` file (see `examples/build_vision.py`).
 Everything here was learned by doing it wrong first.
 
@@ -38,6 +43,7 @@ Files in this skill (paths relative to this folder):
 | `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
 | `examples/build_chief.py` | Studded helmet: recessed visor, overhanging brow, hinged cheeks |
 | `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
+| `examples/build_galactus.py` | Tall helmet with an open face, a crown and large horns locked at an angle |
 | `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
 | `scripts/find_server.py` | Locates and imports the MCP server; used by the other scripts |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |

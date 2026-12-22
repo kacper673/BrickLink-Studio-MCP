@@ -12,6 +12,11 @@ Contents: [1 Quick start](#1-quick-start) · [2 Pick the archetype](#2-pick-the-
 [14 Building without scripts](#14-if-you-only-have-the-mcp-tools) · [15 Set catalogue](#15-set-catalogue) ·
 [16 Sources](#16-sources-and-confidence)
 
+**Scope.** This project makes non-commercial fan MOCs, and known characters are a normal subject: the examples include Vision, Deadpool,
+Master Chief and Galactus. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
+instructions or artwork, add official logos, or present the result as an official product. The characters belong to their owners;
+selling models or instructions is a different matter that the user has to clear first.
+
 Three kinds of statement appear here. **Measured** facts come from full LDraw models of sets 75274, 75276 and 75277, from
 part inventories, or from the part library. **Read** facts come from official instructions, designer interviews and reviews.
 **House rules** come from the example builds in this repo. Section 16 says which is which where it matters.
@@ -29,6 +34,7 @@ Work through these steps in order. Do not skip step 2: most bad heads are bad be
    - `build_chief.py`: archetype A, studs showing, recessed visor, overhanging brow, tilted cheeks
    - `build_deadpool.py`: archetype B, smooth, eyes made with triangular tiles
    - `build_recipes.py`: round eyes, grille, ear discs, crest, hinged brow
+   - `build_galactus.py`: tall helmet on a raised core, open face, crown, big angled horns
    - `build_vision.py`: archetype C, small head on shoulders
 4. **Shape only.** `sculpt()` one colour, `build()`, render. Compare the silhouette with the reference from the front and
    the side before adding any feature.
@@ -323,6 +329,13 @@ with slopes 3040b / 50950 at the ends.
 
 **Horns and bat ears**: build them into the side panel, not on top of the roof, so that their outer face continues the side of the head.
 76182 does it with long wedges. Start from a 2×2 flat area at rows 9–11 of `h.right`.
+
+**Large angled horns** (`build_galactus.py`): build the horn flat on its own grid and turn the whole piece by 36.87° (3-4-5 triangle) on a
+turntable 3680 + 3679. A second stud 3.5 studs along and half a stud across lands on the head's grid again, 2.5 studs right and 2.5 up,
+and locks the angle, so the horn cannot sag. Lift the mount one plate clear of any studded disc behind it.
+
+**Tall helmet or crown** (`build_galactus.py`): `Helmet(m, extra=2)` adds two 5-plate courses, each 2 studs high; `h.height` is then 14.
+Keep the face in the lower third, at the usual rows, and let the crown widen in two or three tiers with sharp lower edges.
 
 **Hair**: keep `"stud"` on the hair and `"curve"` on the skin; the change of texture reads as hair. Raise the hair one or two plates above
 the forehead so there is a hairline shadow.

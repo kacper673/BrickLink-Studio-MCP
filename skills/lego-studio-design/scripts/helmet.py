@@ -361,15 +361,17 @@ def stand(m, color=0, plate=None):
 class Helmet:
     """Stand, SNOT core and the panels around it."""
 
-    def __init__(self, model, skin=15, core=71, stand_color=0, recess=0, with_stand=True, plate=None):
-        self.m, self.recess, self.core_color = model, recess, core
+    def __init__(self, model, skin=15, core=71, stand_color=0, recess=0, with_stand=True, plate=None, extra=0):
+        """extra: 5-plate courses added on top; each makes the core 2 studs higher (tall helmets, crowns)."""
+        self.m, self.recess, self.core_color, self.extra = model, recess, core, extra
+        top = self.height = 10 + 2 * extra  # studs from the core floor to the roof
         if with_stand:
             stand(model, stand_color, plate)
             model.step()
         self._studs = {"front": set(), "back": set(), "right": set(), "face": set()}
         self._core(core, skin)
         ring = {(a, b) for a in range(-4, 4) for b in range(-4, 4) if a in (-4, 3) or b in (-4, 3)}
-        side_cells = {(a, b) for a in range(-4, 4) for b in range(0, 10)}  # cells with core behind them
+        side_cells = {(a, b) for a in range(-4, 4) for b in range(0, top)}  # cells with core behind them
         x, y, z = np.eye(3) * [1, -1, 1]
         S = SIDE * 20
         fl = lambda dx, dz: P(dx, FLOOR, dz)  # noqa: E731
@@ -377,14 +379,14 @@ class Helmet:
 
         def panel(name, frame, u, v, to_xyz, studs, cover):
             return Panel(name, frame, u, v, to_xyz, {"studs": studs, "cover": cover}, skin)
-        self.front = panel("front", Frame(model, fl(0, -S), x, y, -z), (-4, 4), (lowest, 10),
+        self.front = panel("front", Frame(model, fl(0, -S), x, y, -z), (-4, 4), (lowest, top),
                            lambda u, v, d: (u, v, -SIDE - d), self._studs["front"], side_cells)
-        self.back = panel("back", Frame(model, fl(0, S), x, y, z), (-4, 4), (-4, 10),
+        self.back = panel("back", Frame(model, fl(0, S), x, y, z), (-4, 4), (-4, top),
                           lambda u, v, d: (u, v, SIDE + d), self._studs["back"], side_cells)
-        self.right = panel("right", Frame(model, fl(S, 0), z, y, x), (-10, 10), (-4, 14),
+        self.right = panel("right", Frame(model, fl(S, 0), z, y, x), (-10, 10), (-4, top + 4),
                            lambda u, v, d: (SIDE + d, v, u), self._studs["right"], side_cells)
-        self.top = panel("top", Frame(model, P(0, FLOOR + 200, 0), x, z, y), (-4, 4), (-10, 10),
-                         lambda u, v, d: (u, 10 + d, v), ring, {(a, b) for a in range(-4, 4) for b in range(-4, 4)})
+        self.top = panel("top", Frame(model, P(0, FLOOR + 20 * top, 0), x, z, y), (-4, 4), (-10, 10),
+                         lambda u, v, d: (u, top + d, v), ring, {(a, b) for a in range(-4, 4) for b in range(-4, 4)})
         self.panels = [self.front, self.back, self.right, self.top]
         self.face = self.front
         if recess:
@@ -432,7 +434,8 @@ class Helmet:
             w.put("3460", color, -4, a, 42)
             w.put("3666", color, a, -3, 42, R)
         self._ring(w, 43, (7,), -4, False, "11211", "87087", color)
-        self._ring(w, 46, (8, 9), -4, True, "22885", "32952", color)
+        for i in range(1 + self.extra):
+            self._ring(w, 46 + 5 * i, (8 + 2 * i, 9 + 2 * i), -4, i % 2 == 0, "22885", "32952", color)
         self.m.step()
 
     # -- sculpting
