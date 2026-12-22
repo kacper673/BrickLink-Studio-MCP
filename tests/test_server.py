@@ -177,6 +177,128 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.dir.glob("*.tmp")), [])
 
+    # ---- add_parts input --------------------------------------------------
+    def assertRejected(self, message, fn, *args, **kwargs):
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, message):
+            fn(str(self.path), *args, **kwargs)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_listed_placement_can_be_added_again(self):
+        path = self.model()
+        server.add_parts(path, [{"part": "3005", "pos": [100, -24, 40], "ry": 90}])
+        old = server.list_placements(path)["placements"][0]
+        server.add_parts(path, [{k: old[k] for k in ("part", "color", "pos", "rot")}])
+        new = server.list_placements(path)["placements"][1]
+        self.assertEqual(new["pos"], [100, -24, 40])
+        self.assertEqual({**new, "id": 1}, old)
+
+    def test_bad_part_specs_are_rejected(self):
+        self.model(0)
+        identity = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        for message, spec in (
+            ("colour", {"colour": "Red"}),
+            ("finite", {"x": float("nan")}),
+            ("pos", {"pos": [1, 2]}),
+            ("not both", {"pos": [1, 2, 3], "x": 5}),
+            ("not both", {"rot": identity, "ry": 90}),
+            ("pure rotation", {"rot": [5 * v for v in identity]}),
+            ("pure rotation", {"rot": [-1] + identity[1:]}),
+            ("Unknown colour code 99999", {"color": 99999}),
+        ):
+            with self.subTest(spec=spec):
+                self.assertRejected(message, server.add_parts, [{"part": "3005", **spec}])
+
+    def test_nulls_numbers_and_special_colors_are_accepted(self):
+        path = self.model()
+        server.add_parts(path, [{"part": 3005, "x": None, "rot": None, "color": None},
+                                {"part": "3005", "color": 16}, {"part": "3005", "color": 0x2FF0000}])
+        self.assertEqual([p["color"] for p in server.list_placements(path)["placements"]], [71, 16, 0x2FF0000])
+
+    def test_bad_updates_are_rejected(self):
+        self.model(0, 20)
+        for message, kwargs in (
+            ("position", {"ids": [1], "position": [5]}),
+            ("move", {"ids": [1], "move": [5]}),
+            ("same spot", {"ids": [1, 2], "position": [0, 0, 0]}),
+            ("pivot", {"ids": [1], "pivot": [0, 0, 0]}),
+            ("Unknown colour", {"ids": [1], "color": 99999}),
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertRejected(message, server.update_parts, **kwargs)
+
+    # ---- submodels --------------------------------------------------------
+    def test_submodel_cycles_are_rejected(self):
+        path = self.model(0)
+        server.create_submodel(path, "a")
+        server.create_submodel(path, "b")
+        server.add_parts(path, [{"part": "b"}, {"part": "3005"}], submodel="a")
+        self.assertRejected("contain itself", server.add_parts, [{"part": "a"}], submodel="a")
+        self.assertRejected("contain itself", server.add_parts, [{"part": "a"}], submodel="b")
+        self.assertRejected("contain itself", server.update_parts, [2], submodel="a", part="a")
+
+    def test_existing_cycle_is_reported_and_can_be_repaired(self):
+        path = self.dir / "m.ldr"
+        ref = "1 16 0 0 0 1 0 0 0 1 0 0 0 1 "
+        path.write_text(f"0 FILE m\n{ref}a\n0 FILE a\n{ref}b\n{ref}3005.dat\n0 FILE b\n{ref}a\n{ref}a\n", encoding="utf-8")
+        info = server.get_model_info(str(path))
+        self.assertEqual(info["total_parts"], 1)
+        self.assertIn("['a', 'b']", info["warning"])
+        server.remove_parts(str(path), [1, 2], submodel="b")
+        self.assertNotIn("warning", server.get_model_info(str(path)))
+
+    def test_submodel_keeps_parts_in_place_and_on_the_grid(self):
+        path = self.model(0, 20, 60)
+        server.create_submodel(path, "g", [3, 1, 2])
+        self.assertEqual(self.xs(submodel="g"), [0, 20, 60])
+        m = server.Model.load(path)
+        self.assertEqual([float(f[1][0]) for f in m.flat()], [0, 20, 60])
+
+    # ---- missing parts ----------------------------------------------------
+    def test_parts_without_geometry_are_reported(self):
+        path = self.dir / "m.ldr"
+        line = "1 71 0 0 0 1 0 0 0 1 0 0 0 1 "
+        path.write_text(f"0 x\n{line}nope.dat\n{line}nope.dat\n{line}3005.dat\n", encoding="utf-8")
+        self.assertEqual(server.check_collisions(str(path))["missing_geometry"], {"nope.dat": 2})
+        self.assertEqual(server.get_model_info(str(path))["missing_geometry"], {"nope.dat": 2})
+        with mock.patch.object(server, "render_png", wraps=server.render_png) as render:
+            server.render_model(str(path), width=200, height=200)
+        self.assertIn("2 x nope.dat", render.call_args.kwargs["caption"])
+
+    # ---- steps and names --------------------------------------------------
+    def steps(self, path):
+        return [p["step"] for p in server.list_placements(str(path))["placements"]]
+
+    def test_adding_to_a_file_without_steps_stays_in_its_step(self):
+        path = self.dir / "m.ldr"
+        path.write_text("0 x\n1 71 0 0 0 1 0 0 0 1 0 0 0 1 3005.dat\n", encoding="utf-8")
+        server.add_parts(str(path), bricks(20))
+        self.assertEqual(self.steps(path), [1, 1])
+        server.add_parts(str(path), bricks(40), new_step=True)
+        self.assertEqual(self.steps(path), [1, 1, 2])
+
+    def test_new_step_never_leaves_an_empty_step(self):
+        path = self.dir / "m.ldr"
+        path.write_text("0 x\n1 71 0 0 0 1 0 0 0 1 0 0 0 1 3005.dat\n0 STEP\n", encoding="utf-8")
+        server.add_parts(str(path), bricks(20), new_step=True)
+        self.assertEqual(self.steps(path), [1, 2])
+        new = self.model()
+        server.add_parts(new, bricks(0), new_step=True)
+        self.assertEqual(self.steps(new), [1])
+
+    def test_model_name_with_a_dot_is_kept(self):
+        self.assertEqual(Path(server.create_model(str(self.dir / "Falcon v1.2"))["path"]).name, "Falcon v1.2.io")
+
+    # ---- what the client sees ---------------------------------------------
+    def test_error_messages_reach_the_client(self):
+        self.model()
+        for message, args in (
+            ("Unknown part 'zzz'", {"parts": [{"part": "zzz"}]}),
+            ("colour", {"parts": [{"part": "3005", "colour": 4}]}),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(server.ToolError, message):
+                asyncio.run(server.mcp.call_tool("add_parts", {"path": str(self.path), **args}))
+
 
 if __name__ == "__main__":
     unittest.main()

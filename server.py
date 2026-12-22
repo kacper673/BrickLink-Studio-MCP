@@ -21,15 +21,18 @@ import threading
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 
 import numpy as np
 from PIL import Image as PILImage, ImageDraw
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 try:
     from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer, Image  # mcp 1.x
+    from mcp.server.fastmcp.exceptions import ToolError
 
 STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", r"C:\Program Files\Studio 2.0"))
 LDRAW_DIR = STUDIO_DIR / "ldraw"
@@ -46,8 +49,9 @@ mcp = MCPServer(
         "the centre of its top face (studs stick up 4 LDU above it), so a 2x4 brick "
         "occupies y..y+24 below its origin. Use get_part_info to check a part's exact "
         "bounds before placing it, render_model to look at the result and "
-        "check_collisions to catch overlaps. Placement ids are 1-based per submodel "
-        "and shift after remove_parts, so re-list before further id-based edits."
+        "check_collisions to catch overlaps. Placement ids are 1-based per submodel and follow "
+        "the file order: remove_parts, create_submodel and add_parts(step=...) shift them, so "
+        "re-list before further id-based edits."
     ),
 )
 
@@ -63,7 +67,14 @@ def tool(fn: Callable) -> Callable:
         with _tool_lock:
             return fn(*args, **kwargs)
 
-    mcp.tool()(locked)
+    @functools.wraps(fn)
+    def for_client(*args, **kwargs):
+        try:
+            return locked(*args, **kwargs)
+        except (ValueError, OSError, zipfile.BadZipFile) as e:
+            raise ToolError(str(e)) from e  # mcp 2.x hides the message of any other exception from the client
+
+    mcp.tool()(for_client)
     return locked
 
 
@@ -158,6 +169,16 @@ def resolve_color(color: int | str) -> int:
             if c[field].lower().replace("_", " ") == key:
                 return c["ldraw_code"]
     raise ValueError(f"Unknown colour {color!r}. Use list_colors to find valid names/codes.")
+
+
+def valid_color(color: int | str) -> int:
+    """resolve_color for a colour that is about to be written: the code must exist."""
+    code = resolve_color(color)
+    color_rgba(code)  # fills _ldconfig
+    # 16 = colour of the parent, 24 = edge colour, 0x2RRGGBB / 0x3RRGGBB = direct colours
+    if code in (16, 24) or code in _ldconfig or 0x2000000 <= code <= 0x3FFFFFF:
+        return code
+    raise ValueError(f"Unknown colour code {code}. Use list_colors to find valid names/codes.")
 
 
 def color_rgba(code: int) -> tuple[int, int, int, int]:
@@ -356,17 +377,38 @@ class Model:
                 return s
         return None
 
-    def flat(self, sub: Sub | None = None, _depth: int = 0):
-        """Yield (color, pos(3,), rot(3,3), ref, top_level_id) for every real part, submodels expanded."""
+    def flat(self, sub: Sub | None = None, _parents: tuple[Sub, ...] = ()):
+        """Yield (color, pos(3,), rot(3,3), ref, top_level_id) for every real part, submodels expanded.
+
+        A submodel placed inside itself (see cycles) is skipped: it has no meaningful contents.
+        """
         sub = sub or self.subs[0]
+        parents = _parents + (sub,)
         for p in sub.placements():
             child = self.sub_by_ref(p.ref)
-            if child is not None and child is not sub and _depth < 12:
-                for c, cp, cr, ref, _ in self.flat(child, _depth + 1):
+            if child is None:
+                yield (p.color, np.asarray(p.pos, dtype=float), p.rot, p.ref, p.id)
+            elif child not in parents:
+                for c, cp, cr, ref, _ in self.flat(child, parents):
                     yield (p.color if c == 16 else c, p.rot @ np.asarray(cp) + np.asarray(p.pos),
                            p.rot @ cr, ref, p.id)
-            else:
-                yield (p.color, np.asarray(p.pos, dtype=float), p.rot, p.ref, p.id)
+
+    def contains(self, outer: Sub, inner: Sub) -> bool:
+        """Is 'inner' the same as 'outer', or used anywhere inside it?"""
+        seen, todo = [], [outer]
+        while todo:
+            s = todo.pop()
+            if s is inner:
+                return True
+            if s not in seen:
+                seen.append(s)
+                todo += [c for c in map(self.sub_by_ref, {p.ref for p in s.placements()}) if c is not None]
+        return False
+
+    def cycles(self) -> list[str]:
+        """Names of submodels that contain themselves, directly or through others."""
+        return [s.name for s in self.subs
+                if any(self.contains(c, s) for c in map(self.sub_by_ref, {p.ref for p in s.placements()}) if c)]
 
     def total_parts(self, sub: Sub | None = None) -> int:
         return sum(1 for _ in self.flat(sub))
@@ -600,9 +642,16 @@ def model_bounds(model: Model, sub: Sub | None = None):
     return (lo, hi) if np.isfinite(lo).all() else None
 
 
+def missing_geometry(model: Model, sub: Sub | None = None) -> dict[str, int]:
+    """Parts without geometry in Studio's library (wrong id?) and how often each is used."""
+    geo = geo_for(model)
+    counts = Counter(f[3] for f in model.flat(sub))
+    return {ref: n for ref, n in sorted(counts.items()) if geo.bounds(ref) is None}
+
+
 def render_png(model: Model, sub: Sub | None, azimuth: float, elevation: float,
                width: int, height: int, highlight_ids: list[int] | None = None,
-               max_triangles: int = 1_200_000) -> bytes:
+               max_triangles: int = 1_200_000, caption: str = "") -> bytes:
     geo = geo_for(model)
     flat = list(model.flat(sub))
     hl = set(highlight_ids or [])
@@ -684,6 +733,8 @@ def render_png(model: Model, sub: Sub | None, azimuth: float, elevation: float,
             r = rl[i]
             draw.polygon(Pl[i], fill=(r[0], r[1], r[2], al[i]))
     img = img.resize((width, height), PILImage.LANCZOS)
+    if caption:
+        ImageDraw.Draw(img).text((6, 6), caption, fill=(200, 0, 0))
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
@@ -703,19 +754,62 @@ def rot_xyz(rx: float = 0, ry: float = 0, rz: float = 0) -> np.ndarray:
     return R
 
 
-def spec_rotation(spec: dict) -> np.ndarray:
-    if spec.get("rot") is not None:
-        r = np.array(spec["rot"], dtype=float)
-        if r.size != 9:
-            raise ValueError("rot must have 9 numbers (row-major 3x3 matrix)")
-        return r.reshape(3, 3)
-    return rot_xyz(spec.get("rx", 0) or 0, spec.get("ry", 0) or 0, spec.get("rz", 0) or 0)
+def vec3(name: str, v) -> np.ndarray:
+    a = np.array(v, dtype=float)
+    if a.shape != (3,) or not np.isfinite(a).all():
+        raise ValueError(f"{name} must be 3 finite numbers, got {v!r}")
+    return a
 
 
-def check_ref(model: Model, part: str) -> str:
-    """Resolve a part id or a submodel name to the reference written into the file."""
+class PartSpec(BaseModel):
+    """A part to place. Give the position as x, y, z or as pos, and the rotation as rx, ry, rz or as rot."""
+    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True)
+
+    part: str = Field(description='LDraw id from search_parts (e.g. "3001" or "3001.dat"), a BrickLink number, '
+                                  "or the name of a submodel in this file")
+    color: int | str | None = Field(None, description="LDraw colour code or colour name (default 16 for submodels, "
+                                                      "else 71 Light Bluish Gray)")
+    x: FiniteFloat = Field(0, description="Position of the part's origin in LDU, 20 per stud")
+    y: FiniteFloat = Field(0, description="LDU, 8 per plate, 24 per brick; -y is up")
+    z: FiniteFloat = Field(0, description="LDU, 20 per stud")
+    pos: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)] | None = Field(
+        None, description="[x, y, z] as returned by list_placements, instead of x, y, z")
+    rx: FiniteFloat = Field(0, description="Rotation about X in degrees; applied X, then Y, then Z")
+    ry: FiniteFloat = Field(0, description="Rotation about the vertical axis in degrees; 90 is a quarter turn")
+    rz: FiniteFloat = Field(0, description="Rotation about Z in degrees")
+    rot: Annotated[list[FiniteFloat], Field(min_length=9, max_length=9)] | None = Field(
+        None, description="Row-major 3x3 rotation matrix, instead of rx, ry, rz")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.pos is not None and (self.x or self.y or self.z):
+            raise ValueError("give either pos or x, y, z, not both")
+        if self.rot is not None:
+            if self.rx or self.ry or self.rz:
+                raise ValueError("give either rot or rx, ry, rz, not both")
+            m = np.array(self.rot).reshape(3, 3)
+            if not np.allclose(m @ m.T, np.eye(3), atol=2e-3) or np.linalg.det(m) < 0:
+                raise ValueError("rot must be a pure rotation matrix (no scaling, skewing or mirroring)")
+        return self
+
+    def position(self) -> list[float]:
+        return list(self.pos) if self.pos is not None else [self.x, self.y, self.z]
+
+    def rotation(self) -> np.ndarray:
+        return np.array(self.rot).reshape(3, 3) if self.rot is not None else rot_xyz(self.rx, self.ry, self.rz)
+
+
+def check_ref(model: Model, part: str, into: Sub) -> str:
+    """Resolve a part id or a submodel name to the reference written into submodel 'into'."""
     s = model.sub_by_ref(part)
     if s is not None:
+        if model.contains(s, into):
+            raise ValueError(f"Cannot place {s.name!r} in {into.name!r}: the submodel would contain itself")
         return s.name.lower()
     if norm_ref(part) in model.custom:
         return part
@@ -814,6 +908,12 @@ def get_model_info(path: str) -> dict:
         "colors": [{"color": c, "name": color_name(c), "count": n}
                    for c, n in Counter(f[0] for f in flat).most_common(15)],
     }
+    missing = missing_geometry(m)
+    if missing:
+        info["missing_geometry"] = missing
+    cycles = m.cycles()
+    if cycles:
+        info["warning"] = f"Submodels that contain themselves (skipped, remove the reference): {cycles}"
     b = model_bounds(m)
     if b:
         lo, hi = b
@@ -830,7 +930,8 @@ def list_placements(path: str, submodel: str = "", step: int | None = None, part
     """List the parts placed in a model (or one of its submodels) with their ids, positions and rotations.
 
     Filter by building step, part id or colour. 'rot' (row-major 3x3) is omitted when it is the identity.
-    A 'part' without .dat is a reference to a submodel.
+    A 'part' without .dat is a reference to a submodel. 'part', 'color', 'pos' and 'rot' can be passed
+    to add_parts as they are.
     """
     m = Model.load(path)
     ps = m.sub(submodel).placements()
@@ -869,11 +970,15 @@ def render_model(path: str, azimuth: float = 35, elevation: float = 25, width: i
     azimuth rotates the camera around the vertical axis (0 = front, looking along +Z; 90 = from the +X side;
     180 = back); elevation is degrees above the horizon (90 = top-down, negative = from below).
     highlight_ids paints the given top-level placement ids bright magenta.
+    A red caption lists parts that could not be drawn because Studio's library has no geometry for them.
     """
     m = Model.load(path)
     width, height = max(64, min(width, 2000)), max(64, min(height, 2000))
     sub = m.sub(submodel) if submodel else None
-    return Image(data=render_png(m, sub, azimuth, elevation, width, height, highlight_ids), format="png")
+    missing = missing_geometry(m, sub)
+    caption = "\n".join(["NOT DRAWN (no geometry):", *(f"{n} x {ref}" for ref, n in missing.items())]) if missing else ""
+    return Image(data=render_png(m, sub, azimuth, elevation, width, height, highlight_ids, caption=caption),
+                 format="png")
 
 
 @tool
@@ -882,6 +987,7 @@ def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limi
 
     Boxes are axis-aligned, so hollow, sloped or rotated parts can give false positives; treat the result
     as a list of places to look at. 'id' values are top-level placement ids in the chosen (sub)model.
+    'missing_geometry' lists parts that could not be checked because Studio's library has no geometry for them.
     """
     m = Model.load(path)
     geo = geo_for(m)
@@ -893,8 +999,10 @@ def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limi
         items.append((pid, ref))
         los.append(bb[0] + tolerance)
         his.append(bb[1] - tolerance)
+    missing = missing_geometry(m, m.sub(submodel))
+    extra = {"missing_geometry": missing} if missing else {}
     if not items:
-        return {"checked": 0, "overlaps": []}
+        return {"checked": 0, "overlap_count": 0, "overlaps": [], **extra}
     lo, hi = np.array(los), np.array(his)
     order = np.argsort(lo[:, 0])
     lo, hi = lo[order], hi[order]
@@ -914,7 +1022,7 @@ def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limi
                 pairs.append({"a": {"id": items[i][0], "part": items[i][1]},
                               "b": {"id": items[j][0], "part": items[j][1]},
                               "overlap_ldu": [round(float(v) + 2 * tolerance, 2) for v in ov]})
-    return {"checked": len(items), "overlap_count": total, "overlaps": pairs}
+    return {"checked": len(items), "overlap_count": total, "overlaps": pairs, **extra}
 
 
 # --------------------------------------------------------------------------
@@ -925,7 +1033,7 @@ def create_model(path: str, name: str = "", author: str = "", overwrite: bool = 
     """Create a new, empty Studio model. 'path' should end in .io (or .ldr for plain LDraw)."""
     p = Path(path).expanduser()
     if p.suffix.lower() not in (".io", ".ldr", ".mpd"):
-        p = p.with_suffix(".io")
+        p = p.with_name(p.name + ".io")  # not with_suffix: "Falcon v1.2" would become "Falcon v1.io"
     if p.exists() and not overwrite:
         raise FileExistsError(f"{p} already exists. Pass overwrite=true to replace it.")
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -936,43 +1044,41 @@ def create_model(path: str, name: str = "", author: str = "", overwrite: bool = 
     return {"path": str(p), "name": title}
 
 
-@tool
-def add_parts(path: str, parts: list[dict], submodel: str = "", step: int | None = None,
-              new_step: bool = False) -> dict:
-    """Add parts to a model. Each item of 'parts' is an object:
+def _is_step(line: str) -> bool:
+    return line.split()[:2] == ["0", "STEP"]
 
-      part  - LDraw id from search_parts (e.g. "3001" or "3001.dat"), a BrickLink number,
-              or the name of a submodel in this file
-      color - LDraw colour code or colour name (default 16 for submodels, else 71 Light Bluish Gray)
-      x, y, z - position of the part's origin in LDU (20 per stud, 8 per plate, 24 per brick; -y is up)
-      rx, ry, rz - optional rotation in degrees about each axis (applied X then Y then Z);
-              ry=90 turns a part a quarter turn around the vertical axis
-      rot   - alternatively a row-major 3x3 rotation matrix (9 numbers)
+
+@tool
+def add_parts(path: str, parts: list[PartSpec], submodel: str = "", step: int | None = None,
+              new_step: bool = False) -> dict:
+    """Add parts to a model.
 
     Parts go at the end of the model, at the end of building step 'step', or into a fresh step when
-    new_step is true. Returns the ids given to the new placements.
+    new_step is true. Returns the ids given to the new placements; with 'step', the ids of all
+    placements in later steps shift up.
     """
+    if step is not None and new_step:
+        raise ValueError("Give either step or new_step, not both")
+    specs = [PartSpec.model_validate(p) for p in parts]  # plain dicts when called from Python
     m = Model.load(path)
     sub = m.sub(submodel)
     lines = []
-    for spec in parts:
-        if "part" not in spec:
-            raise ValueError("Every item needs a 'part'")
-        ref = check_ref(m, str(spec["part"]))
-        is_sub = m.sub_by_ref(ref) is not None
-        if is_sub and m.sub_by_ref(ref) is sub:
-            raise ValueError("A submodel cannot contain itself")
-        color = resolve_color(spec.get("color", 16 if is_sub else 71))
-        pos = [float(spec.get(k, 0) or 0) for k in ("x", "y", "z")]
-        lines.append(fmt_line(color, pos, spec_rotation(spec), ref))
-    if step is not None and not new_step:
-        ps = [p for p in sub.placements() if p.step == step]
+    for spec in specs:
+        ref = check_ref(m, spec.part, sub)
+        default = 71 if m.sub_by_ref(ref) is None else 16
+        color = valid_color(default if spec.color is None else spec.color)
+        lines.append(fmt_line(color, spec.position(), spec.rotation(), ref))
+    ps = sub.placements()
+    if step is not None:
+        ps = [p for p in ps if p.step == step]
         if not ps:
             raise ValueError(f"Step {step} has no parts; the model has {sub.step_count()} steps")
         at = ps[-1].line + 1
         sub.lines[at:at] = lines
     else:
-        if new_step or not any(ln.strip() == "0 STEP" for ln in sub.lines):
+        # Studio starts the first step with a STEP line too; never leave a step empty
+        in_step = any(_is_step(ln) for ln in sub.lines[ps[-1].line + 1 if ps else 0:])
+        if not in_step and (new_step or not ps):
             sub.lines.append("0 STEP")
         sub.lines.extend(lines)
         at = len(sub.lines) - len(lines)
@@ -1012,7 +1118,7 @@ def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str
       color        - recolour (LDraw code or name)
       part         - swap for another part id
       move         - [dx, dy, dz] translate by an offset in LDU
-      position     - [x, y, z] set an absolute position
+      position     - [x, y, z] set an absolute position (one part only; use move for a group)
       rotate       - [rx, ry, rz] degrees; rotates the selected parts together about 'pivot'
                      (default: the centre of their origins), like rotating a selection in Studio
       set_rotation - [rx, ry, rz] degrees; replace each part's orientation outright
@@ -1020,23 +1126,27 @@ def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str
     m = Model.load(path)
     sub = m.sub(submodel)
     sel = _select(sub, ids)
-    code = resolve_color(color) if color is not None else None
-    ref = check_ref(m, part) if part else None
-    R = rot_xyz(*rotate) if rotate else None
+    code = valid_color(color) if color is not None else None
+    ref = check_ref(m, part, sub) if part else None
+    if position and len(sel) > 1:
+        raise ValueError("position would put all selected parts on the same spot; use move, or update them one by one")
+    if pivot and not rotate:
+        raise ValueError("pivot only has a meaning together with rotate")
+    R = rot_xyz(*vec3("rotate", rotate)) if rotate else None
     if R is not None:
-        piv = np.array(pivot, dtype=float) if pivot else np.mean([p.pos for p in sel], axis=0)
+        piv = vec3("pivot", pivot) if pivot else np.mean([p.pos for p in sel], axis=0)
     for p in sel:
         pos = np.array(p.pos, dtype=float)
         rot = p.rot
         if set_rotation:
-            rot = rot_xyz(*set_rotation)
+            rot = rot_xyz(*vec3("set_rotation", set_rotation))
         if R is not None:
             pos = R @ (pos - piv) + piv
             rot = R @ rot
         if position:
-            pos = np.array(position, dtype=float)
+            pos = vec3("position", position)
         if move:
-            pos = pos + np.array(move, dtype=float)
+            pos = pos + vec3("move", move)
         sub.lines[p.line] = fmt_line(code if code is not None else p.color, pos.tolist(), rot, ref or p.ref)
     m.save()
     after = {p.id: p for p in sub.placements()}
@@ -1048,7 +1158,8 @@ def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> 
     """Create a submodel (a reusable group, like Studio's 'Create into Submodel').
 
     With from_ids, those placements of the main model are moved into the new submodel and replaced by a
-    single instance of it at the same place. Without, an empty submodel is created; fill it with
+    single instance of it at the same place (ids after it shift). The submodel's origin is the origin of its
+    first part, so it stays on the stud grid. Without, an empty submodel is created; fill it with
     add_parts(submodel=name) and place it with add_parts(parts=[{"part": name, ...}]).
     """
     m = Model.load(path)
@@ -1058,11 +1169,11 @@ def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> 
     result: dict[str, Any] = {"submodel": name}
     if from_ids:
         main = m.subs[0]
-        sel = _select(main, from_ids)
-        origin = np.mean([p.pos for p in sel], axis=0)
+        sel = sorted(_select(main, from_ids), key=lambda p: p.line)
+        origin = np.array(sel[0].pos)
         for p in sel:
             new.lines.append(fmt_line(p.color, (np.array(p.pos) - origin).tolist(), p.rot, p.ref))
-        first = min(p.line for p in sel)
+        first = sel[0].line
         main.lines[first] = fmt_line(16, origin.tolist(), np.eye(3), name.lower())
         for p in sorted(sel, key=lambda p: -p.line):
             if p.line != first:
