@@ -120,9 +120,18 @@ class ServerTest(unittest.TestCase):
         return self.xs(copy)
 
     # ---- mcp SDK ----------------------------------------------------------
+    def test_design_guide_serves_whole_files_and_single_sections(self):
+        self.assertIn("## 4. The chassis", server.get_design_guide())
+        section = server.get_design_guide("general", 4)
+        self.assertEqual(section.count("\n## "), 1)
+        self.assertNotIn("<skill>", section)
+        for bad in (("nope", 0), ("helmets", 99)):
+            with self.assertRaises(ValueError):
+                server.get_design_guide(*bad)
+
     def test_tools_are_registered_with_their_parameters(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(len(tools), 25)
+        self.assertEqual(len(tools), 26)
         schema = tools["add_parts"].model_dump(by_alias=True)["inputSchema"]
         self.assertEqual(set(schema["properties"]), {"path", "parts", "submodel", "step", "new_step"})
         self.assertEqual(set(schema["required"]), {"path", "parts"})

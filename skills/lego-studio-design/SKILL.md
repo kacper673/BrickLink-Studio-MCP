@@ -1,9 +1,12 @@
 ---
 name: lego-studio-design
-description: Design LEGO models (MOCs, character busts, display sculpts) for BrickLink Studio by generating LDraw from a Python script and converting to .io with the BrickLink-Studio-MCP server. Use when asked to build, sculpt or improve a LEGO model for Studio, place parts with SNOT/cladding techniques, or check a model by rendering it.
+description: Design LEGO models (MOCs, helmets, masks, character heads and busts, display sculpts) for BrickLink Studio by generating LDraw from a Python script and converting to .io with the BrickLink-Studio-MCP server. Use when asked to build, sculpt or improve a LEGO model for Studio, to build the head, helmet, mask, cowl or bust of any character, to place parts with SNOT/cladding techniques, or to check a model by rendering it or testing whether it holds together.
 ---
 
 # Designing LEGO models for BrickLink Studio by script
+
+> **Building a helmet, mask, head or bust of a character? Read [`references/helmet-guide.md`](references/helmet-guide.md) first**
+> and start from `scripts/helmet.py`. This file is the background: coordinates, placement, part geometry, process.
 
 Learned while building a Marvel-style Vision bust for Studio as a `.io` file (see `examples/build_vision.py`).
 Everything here was learned by doing it wrong first.
@@ -28,12 +31,18 @@ Files in this skill (paths relative to this folder):
 
 | File | Purpose |
 |---|---|
-| `scripts/lego.py` | Placement library: `Model`, `Frame`, `world()`, collision check |
+| `references/helmet-guide.md` | How official helmets, masks and heads are built, with recipes, height maps, checks and a set catalogue |
+| `scripts/helmet.py` | Stand, SNOT core and height-map panels: `Helmet`, `sculpt`, `paint`, `build` |
+| `scripts/lego.py` | Placement library: `Model`, `Frame` (`put`, `joint`, `tilt`), `corner`, `mirrored()`, `world()` |
+| `scripts/check.py` | Connections and collisions in one report, plus open slope steps and parts on one stud |
 | `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
-| `scripts/find_server.py` | Locates and imports the MCP server; used by the two scripts above |
+| `examples/build_chief.py` | Studded helmet: recessed visor, overhanging brow, hinged cheeks |
+| `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
+| `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
+| `scripts/find_server.py` | Locates and imports the MCP server; used by the other scripts |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |
 
-Copy `examples/build_vision.py` as the starting point for a new model and keep it in `examples/`
+Copy the nearest example as the starting point for a new model and keep it in `examples/`
 (or adjust its `sys.path` line).
 
 The scripts import `server.py` of the BrickLink-Studio-MCP repository, so run them with the Python that has its
@@ -80,7 +89,12 @@ F.put(part, color, u0, v0, w, face, sym=False)
 - `w`: height of the part's base above the surface, in plates.
 - `face`: which way the part's local −Z points (`'+u' '-u' '+v' '-v'`). Local −Z is the low end of a slope and the
   direction a side stud faces.
-- `sym=True`: also place the mirror image across `u = 0`, swapping left/right parts.
+- `sym=True`: also place the mirror image across `u = 0`. The mirrored part number and rotation are found by comparing geometry, so
+  corner pieces and left/right wedges come out right.
+
+Also in `lego.py`: `with m.mirrored():` builds one half of anything, tilted or not, and mirrors it across x = 0;
+`Frame.joint(...)` places a hinge, clip or ball pair at an angle and returns the moving surface; `corner(part, su, sv)` gives the
+`face` that turns a corner part's outer corner to one side.
 
 Rotation matrix columns are `[N × f, −N, −f]` where `f` is the facing direction. The position is solved from the
 part's stud-less bounding box, so rotated parts never need hand-computed origins. This removed almost all placement bugs.
@@ -112,6 +126,8 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 - **Connection check:** `server.check_connections("model.ldr")` (or the MCP tool of the same name) tests every stud against
   the real underside of the part on it and lists parts and groups nothing holds, and studs that hit a wall. Run it after
   every change, next to the collision check. Clips, pins, axles, hinges and wheels are assumed to hold, not verified.
+- **Both checks at once:** `python scripts/check.py model.ldr`, or `report(check(m))` in a build script. It also lists curved slopes with
+  a gap under their thick half and parts held by a single stud. See section 12 of the helmet guide.
 - **PDF instructions:** the Read tool needs poppler, which may be missing. PyMuPDF (`fitz`) renders pages; tile four
   pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`
   (Python 3.11+), script in another folder.
@@ -200,6 +216,8 @@ LDraw colour codes used: Black 0, White 15, Dark Red 320, Sand Blue 379, Light B
 
 ## 9. Known gaps in this project
 
-- The cape is a plain brick wall with a stepped collar.
-- No nameplate on the pedestal.
-- Not verified by opening the latest `.io` in Studio; only the conversion and the script's own render were checked.
+- The checks assume that hinges, clips and pins hold when they meet, and know nothing about friction, weight or build order.
+- No check whether a part exists in the chosen colour.
+- Vision bust: 46 curved slopes have an open step under their thick half (`check.py` lists them); the cape is a plain brick wall with a
+  stepped collar; no nameplate on the pedestal.
+- None of the examples was opened in Studio or built with real bricks; only the conversion, the checks and the renders were looked at.

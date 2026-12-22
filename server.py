@@ -40,6 +40,7 @@ except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer, Image  # mcp 1.x
     from mcp.server.fastmcp.exceptions import ToolError
 
+SKILL_DIR = Path(__file__).resolve().parent / "skills" / "lego-studio-design"
 STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", r"C:\Program Files\Studio 2.0"))
 LDRAW_DIR = STUDIO_DIR / "ldraw"
 DATA_DIR = STUDIO_DIR / "data"
@@ -60,7 +61,8 @@ mcp = MCPServer(
         "Placement ids are 1-based per submodel and follow the file order: remove_parts, create_submodel "
         "and adding parts to an earlier step shift them, so re-list before further id-based edits. "
         "Every edit is kept as a version: use undo to take one back and compare_models to see what changed, "
-        "also after the user has edited the model in Studio."
+        "also after the user has edited the model in Studio. "
+        "Before designing a helmet, mask, head or bust, or any sculpted display model, read get_design_guide."
     ),
 )
 
@@ -1510,6 +1512,30 @@ def check_connections(path: str, submodel: str = "", limit: int = 30) -> dict:
             "blocked_stud_count": len(con.blocked),
             "blocked_studs": [{"stud_of": name(i), "runs_into": name(j)} for i, j in con.blocked[:limit]],
             **({"missing_geometry": missing} if missing else {})}
+
+
+# --------------------------------------------------------------------------
+# Tools: design knowledge
+# --------------------------------------------------------------------------
+@tool
+def get_design_guide(topic: str = "helmets", section: int = 0) -> str:
+    """How to design LEGO display models the way official sets are built. Read this before building.
+
+    topic   - "helmets": helmets, masks, cowls, heads and small busts of any character
+              "general": scripted building, SNOT coordinates, part geometry, sculpting lessons
+    section - 0 for the whole guide, or the number of one section
+    """
+    files = {"helmets": "references/helmet-guide.md", "general": "SKILL.md"}
+    if topic not in files:
+        raise ValueError(f"Unknown topic {topic!r}; use one of {sorted(files)}")
+    text = (SKILL_DIR / files[topic]).read_text(encoding="utf-8").replace("<skill>", SKILL_DIR.as_posix())
+    if section:
+        parts = re.split(r"(?m)^(?=## \d+\.? )", text)
+        hit = [p for p in parts if re.match(rf"## {section}\.? ", p)]
+        if not hit:
+            raise ValueError(f"No section {section}; the guide has {len(parts) - 1}")
+        text = hit[0]
+    return f"(files named here are in {SKILL_DIR.as_posix()})\n\n{text}"
 
 
 # --------------------------------------------------------------------------
