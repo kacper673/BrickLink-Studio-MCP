@@ -75,6 +75,7 @@ class Model:
         Path(ldr_path).write_text("\n".join(out) + "\n", encoding="utf-8")
 
     def aabbs(self):
+        """Stud-less bounding boxes."""
         res = []
         for color, pos, M, part in self.parts:
             lo, hi = body_bounds(part)
@@ -82,18 +83,11 @@ class Model:
             res.append((pts.min(axis=0), pts.max(axis=0)))
         return res
 
-    def collisions(self, tol=1.0):
-        """Pairs of parts whose stud-less bounding boxes overlap by more than tol on every axis."""
-        bb = self.aabbs()
-        lo = np.array([b[0] for b in bb]) + tol
-        hi = np.array([b[1] for b in bb]) - tol
-        hits = []
+    def collisions(self, tol=server.COLLISION_TOLERANCE):
+        """Pairs of parts whose real shapes overlap by more than tol LDU: (index, index, part, part)."""
         parts = self.parts
-        for i in range(len(bb)):
-            ov = np.all((lo[i] < hi[i + 1:]) & (hi[i] > lo[i + 1:]), axis=1)
-            for j in np.nonzero(ov)[0] + i + 1:
-                hits.append((i, int(j), parts[i][3], parts[j][3]))
-        return hits
+        hits = server.collisions(GEO, [(pos, M, f"{part}.dat") for _, pos, M, part in parts], tol)
+        return [(i, j, parts[i][3], parts[j][3]) for i, j, _, _ in hits]
 
     def bounds(self):
         bb = self.aabbs()

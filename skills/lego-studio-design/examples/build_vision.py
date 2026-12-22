@@ -288,7 +288,7 @@ if __name__ == "__main__":
     lo, hi = m.bounds()
     print(f"parts: {len(m.parts)}   size (studs): {(hi[0]-lo[0])/20:.1f} x {(hi[2]-lo[2])/20:.1f} x {(hi[1]-lo[1])/20:.1f} high")
     hits = m.collisions()
-    print("bounding-box overlaps:", len(hits))
+    print("collisions:", len(hits))
     for i, j, a, b in hits[:60]:
         pa, pb = m.parts[i][1], m.parts[j][1]
         print(f"  {a}@({pa[0]:.0f},{-pa[1]:.0f},{pa[2]:.0f})  x  {b}@({pb[0]:.0f},{-pb[1]:.0f},{pb[2]:.0f})")

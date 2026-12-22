@@ -105,8 +105,10 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
   renderer is `python scripts/viz.py render model.io out.png 0,8 32,15 90,8 150,15`. About 2 s per view for ~250 parts.
 - **Part profiler:** `python scripts/viz.py profile 15068 11477 …` prints the bounding box and a top-height map on a 10 LDU
   grid. Use it to find which end of a slope is low and where the origin is, instead of guessing.
-- **Collision check:** stud-less axis-aligned boxes with 1 LDU tolerance. It catches orientation mistakes immediately.
-  It gives false positives for a small part in the open corner of a quarter-round part or in a recess under a slope.
+- **Collision check:** `Model.collisions()` in `lego.py`, `server.check_collisions("model.ldr")` or the MCP tool of the same
+  name. It compares the real part shapes, studs included, so slopes, recesses and rotated parts give no false alarms:
+  every reported pair needs fixing (except pistons, springs, animal heads and the like, which sit inside another part).
+  The first check of a model with ~250 parts takes a few seconds, later ones in the same process next to nothing.
 - **Connection check:** `server.check_connections("model.ldr")` (or the MCP tool of the same name) tests every stud against
   the real underside of the part on it and lists parts and groups nothing holds, and studs that hit a wall. Run it after
   every change, next to the collision check. Clips, pins, axles, hinges and wheels are assumed to hold, not verified.

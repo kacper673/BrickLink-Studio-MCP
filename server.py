@@ -29,6 +29,7 @@ import numpy as np
 from PIL import Image as PILImage, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
+import studio_collide
 import studio_render
 
 try:
@@ -542,6 +543,8 @@ class Geo:
         self.cache: dict[tuple[str, bool], tuple[np.ndarray, np.ndarray]] = {}
         self.custom_text: dict[str, str] = {}
         self._connectors: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._collisions: dict[tuple, tuple[float, np.ndarray | None]] = {}
+        self._solids: dict[str, studio_collide.Solid] = {}
         self._undersides: dict[str, Underside] = {}
         self._mirrors: dict[str, MirrorImage | None] = {}
         if model is not None and model.custom:
@@ -874,6 +877,53 @@ class Connections:
         """Parts outside the group that (almost) touch it, judged by bounding boxes."""
         found = {j for i in group for j in self._near(self.lo[i] - 0.5, self.hi[i] + 0.5, i)}
         return sorted(found - set(group))
+
+
+# --------------------------------------------------------------------------
+# Collisions
+# --------------------------------------------------------------------------
+COLLISION_TOLERANCE = 1.0  # LDU; parts of official assemblies overlap by less than this in 97% of the cases
+FITTED_TOLERANCE = 4.0     # the same for hands in arms, tyres on rims, turntables, ...
+
+
+def collisions(geo: Geo, parts: list[tuple], tolerance: float = COLLISION_TOLERANCE,
+               focus: set[int] | None = None) -> list[tuple[int, int, float, np.ndarray]]:
+    """Pairs of parts (pos, rot, ref) that overlap by more than 'tolerance': (index, index, depth, position).
+
+    With 'focus' (indices), only pairs with one of those. Results are remembered by the parts' relative position,
+    so repeated arrangements and later checks of the same model cost next to nothing.
+    """
+    n = len(parts)
+    boxes = [world_aabb(geo, ref, pos, rot, True) for pos, rot, ref in parts]
+    known = np.array([b is not None for b in boxes], dtype=bool)
+    lo = np.array([b[0] if b else (0, 0, 0) for b in boxes], dtype=float).reshape(n, 3)
+    hi = np.array([b[1] if b else (0, 0, 0) for b in boxes], dtype=float).reshape(n, 3) - tolerance
+    if len(geo._collisions) > 200_000:
+        geo._collisions.clear()
+    found = []
+    for i in range(n) if focus is None else sorted(focus):
+        if not known[i]:
+            continue
+        near = np.nonzero(known & ((lo < hi[i]) & (hi > lo[i])).all(axis=1))[0].tolist()
+        pos, rot, ref = parts[i]
+        inverse = np.linalg.pinv(rot)
+        for j in near:
+            if j == i or (j < i and (focus is None or j in focus)):
+                continue
+            pos2, rot2, ref2 = parts[j]
+            turn, shift = inverse @ rot2, inverse @ (np.asarray(pos2, dtype=float) - pos)
+            key = (norm_ref(ref), norm_ref(ref2), tolerance, *(np.round(turn, 4) + 0.0).flat, *(np.round(shift, 2) + 0.0))
+            if key not in geo._collisions:
+                for k in key[:2]:
+                    if k not in geo._solids:
+                        geo._solids[k] = studio_collide.Solid(geo.tris(k)[0])
+                geo._collisions[key] = studio_collide.penetration(
+                    geo._solids[key[0]], geo._solids[key[1]], turn, shift, tolerance)
+            depth, where = geo._collisions[key]
+            fitted = key[0] != key[1] and all(FITTED_PART.match(geo._text(k) or "") for k in key[:2]) if depth else False
+            if depth > (max(tolerance, FITTED_TOLERANCE) if fitted else tolerance):
+                found.append((min(i, j), max(i, j), depth, rot @ where + pos))
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -1361,47 +1411,33 @@ def render_model(path: str, azimuth: float = 35, elevation: float = 25, width: i
 
 
 @tool
-def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limit: int = 50) -> dict:
-    """Heuristic overlap check: reports pairs of parts whose stud-less bounding boxes intersect.
+def check_collisions(path: str, submodel: str = "", tolerance: float = COLLISION_TOLERANCE, limit: int = 50) -> dict:
+    """Find parts that occupy the same space, tested on their real shapes including studs, in any orientation.
 
-    Boxes are axis-aligned, so hollow, sloped or rotated parts can give false positives; treat the result
-    as a list of places to look at. 'id' values are top-level placement ids in the chosen (sub)model.
+    Lists the deepest overlaps first, with the approximate depth and a point ('at') where the parts meet.
+    Overlaps up to 'tolerance' LDU are ignored, as parts that fit together tightly often overlap by a hair.
+    Hollow, sloped and rotated parts are handled, so a reported pair is nearly always a mistake. Exceptions are
+    parts that sit inside another by design: pistons, springs, electric parts, animal heads. Minifigure parts,
+    tyres, hinges and turntables may overlap each other by up to 4 LDU for the same reason.
+    'id' values are top-level placement ids in the chosen (sub)model.
     'missing_geometry' lists parts that could not be checked because Studio's library has no geometry for them.
     """
     m = Model.load(path)
+    sub = m.sub(submodel)
+    if not 0 <= tolerance < math.inf:
+        raise ValueError("tolerance must be 0 or more")
     geo = geo_for(m)
-    items, los, his = [], [], []
-    for color, pos, rot, ref, pid in m.flat(m.sub(submodel)):
-        bb = world_aabb(geo, ref, pos, rot, False)
-        if bb is None:
-            continue
-        items.append((pid, ref))
-        los.append(bb[0] + tolerance)
-        his.append(bb[1] - tolerance)
-    missing = missing_geometry(m, m.sub(submodel))
-    extra = {"missing_geometry": missing} if missing else {}
-    if not items:
-        return {"checked": 0, "overlap_count": 0, "overlaps": [], **extra}
-    lo, hi = np.array(los), np.array(his)
-    order = np.argsort(lo[:, 0])
-    lo, hi = lo[order], hi[order]
-    items = [items[i] for i in order]
-    pairs = []
-    total = 0
-    for i in range(len(items)):
-        j_end = np.searchsorted(lo[:, 0], hi[i, 0], side="left")
-        if j_end <= i + 1:
-            continue
-        sl = slice(i + 1, j_end)
-        hit = np.all((lo[sl] < hi[i]) & (hi[sl] > lo[i]), axis=1)
-        for j in np.nonzero(hit)[0] + i + 1:
-            total += 1
-            if len(pairs) < limit:
-                ov = np.minimum(hi[i], hi[j]) - np.maximum(lo[i], lo[j])
-                pairs.append({"a": {"id": items[i][0], "part": items[i][1]},
-                              "b": {"id": items[j][0], "part": items[j][1]},
-                              "overlap_ldu": [round(float(v) + 2 * tolerance, 2) for v in ov]})
-    return {"checked": len(items), "overlap_count": total, "overlaps": pairs, **extra}
+    parts = [f for f in m.flat(sub) if geo.bounds(f[3]) is not None]
+    hits = sorted(collisions(geo, [p[1:4] for p in parts], tolerance), key=lambda h: -h[2])
+
+    def name(i: int) -> dict:
+        return {"id": parts[i][4], "part": parts[i][3]}
+
+    missing = missing_geometry(m, sub)
+    return {"checked": len(parts), "overlap_count": len(hits),
+            "overlaps": [{"a": name(i), "b": name(j), "depth_ldu": round(depth, 1), "at": [round(float(v), 1) for v in at]}
+                         for i, j, depth, at in hits[:max(1, limit)]],
+            **({"missing_geometry": missing} if missing else {})}
 
 
 @tool
@@ -1568,19 +1604,10 @@ def _new_parts_report(m: Model, sub: Sub, new: list[Placement]) -> dict:
     alone = [i for i in sorted(ids) if not held[i] and i not in standing]
     if alone:
         warnings.append(f"not attached to anything: {alone}")
-    boxes = [world_aabb(geo, p[3], p[1], p[2], False) for p in con.parts]
-    known = [k for k, b in enumerate(boxes) if b is not None]
-    lo = np.array([boxes[k][0] for k in known]).reshape(-1, 3) + 0.5
-    hi = np.array([boxes[k][1] for k in known]).reshape(-1, 3) - 0.5
-    overlaps = set()
-    for a, k in enumerate(known):
-        if owner[k] in ids:
-            for b in np.nonzero(((lo < hi[a]) & (hi > lo[a])).all(axis=1))[0]:
-                if owner[known[b]] != owner[k]:
-                    overlaps.add(tuple(sorted((owner[k], owner[known[b]]))))
+    hits = collisions(geo, [p[1:4] for p in con.parts], focus={k for k, o in enumerate(owner) if o in ids})
+    overlaps = {tuple(sorted((owner[i], owner[j]))) for i, j, _, _ in hits if owner[i] != owner[j]}
     if overlaps:
-        warnings.append("bounding boxes overlap (may be fine for slopes and hollow parts): "
-                        + ", ".join(f"{a} and {b}" for a, b in sorted(overlaps)[:20]))
+        warnings.append("overlapping parts: " + ", ".join(f"{a} and {b}" for a, b in sorted(overlaps)[:20]))
     placed = [{**{k: v for k, v in p.as_dict().items() if k in ("id", "part", "pos", "rot")},
                "attached_to": sorted(held[p.id])} for p in new]
     return {"ids": [p.id for p in new], "step": new[0].step if new else None, "placements": placed[:100],

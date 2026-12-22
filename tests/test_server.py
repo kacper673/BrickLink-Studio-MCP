@@ -31,10 +31,14 @@ def _rim(x0, x1, z0, z1, y, color=16) -> str:
 
 
 IDENTITY = "1 0 0 0 1 0 0 0 1"
-CAP = _walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24) + _rim(-10, 10, 6, 10, 24)
+# a box that is open below, with walls 4 thick
+CAP = (_walls(-10, 10, -10, 10, 0, 24) + _walls(-6, 6, -6, 6, 4, 24) + _rim(-10, 10, -10, 10, 0) + _rim(-6, 6, -6, 6, 4)
+       + _rim(-10, 10, 6, 10, 24) + _rim(-10, 10, -10, -6, 24) + _rim(-10, -6, -6, 6, 24) + _rim(6, 10, -6, 6, 24))
 GEOMETRY = {
     "p/stud.dat": "0 Stud\n" + "".join(
         "4 16 " + " ".join(f"{6 * math.cos(a):.4f} {y} {6 * math.sin(a):.4f}" for a, y in ((a, 0), (b, 0), (b, -4), (a, -4))) + "\n"
+        for a, b in ((math.pi * i / 8, math.pi * (i + 1) / 8) for i in range(16))) + "".join(
+        f"3 16 0 -4 0 {6 * math.cos(a):.4f} -4 {6 * math.sin(a):.4f} {6 * math.cos(b):.4f} -4 {6 * math.sin(b):.4f}\n"
         for a, b in ((math.pi * i / 8, math.pi * (i + 1) / 8) for i in range(16))),
     "LDConfig.ldr": "0 !COLOUR Trans_Red CODE 36 VALUE #FF0000 EDGE #000000 ALPHA 128\n",
     # a square facing the viewer, and one that leans: its top is near and its bottom far away
@@ -53,12 +57,13 @@ GEOMETRY = {
     # a cap with a bump on the front, near one corner, and its mirror image; and a cap with a print like that
     "parts/nose_l.dat": "0 Nose Left\n" + CAP + _walls(-10, -5, -14, -10, 0, 8),
     "parts/nose_r.dat": "0 Nose Right\n" + CAP + _walls(5, 10, -14, -10, 0, 8),
-    "parts/print.dat": "0 Print\n" + CAP + _rim(-10, 10, -10, 10, 0) + _rim(-10, -5, -10, 0, 0, 4),
+    "parts/print.dat": "0 Print\n" + CAP + _rim(-10, -5, -10, 0, 0, 4),
     # two studs wide, a middle bar and one long wall: each stud is touched on two adjacent sides only
     "parts/bridge.dat": "0 Bridge\n" + _walls(-4, 4, -6, 6, 0, 8) + _walls(-20, 20, 6, 10, 0, 8),
     "parts/clipper.dat": f"0 Clipper\n1 16 20 0 0 {IDENTITY} clip1.dat\n" + _walls(-10, 10, -10, 10, 0, 8),
     "parts/bar.dat": "0 Bar\n" + _walls(-4, 4, -4, 4, -40, 40),
-    "parts/wheel.dat": "0 Wheel\n" + _walls(-10, 10, -10, 10, 0, 24),
+    "parts/wheel.dat": "0 Wheel\n" + _walls(-10, 10, -10, 10, 0, 24) + _rim(-10, 10, -10, 10, 0) + _rim(-10, 10, -10, 10, 24),
+    "parts/tyre.dat": "0 Tyre\n" + _walls(-10, 10, -10, 10, 0, 24) + _rim(-10, 10, -10, 10, 0) + _rim(-10, 10, -10, 10, 24),
 }
 
 
@@ -566,6 +571,73 @@ class ServerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"No mirror image exists for 2 \(print.dat\)"):
             server.mirror_parts(path, [1, 2])
         self.assertEqual(self.path.read_bytes(), before)
+
+    # ---- collisions -------------------------------------------------------
+    def overlaps(self, *parts):
+        path = self.dir / "m.ldr"  # quicker than .io, which gets a thumbnail
+        server.create_model(str(path))
+        server.add_parts(str(path), [dict(zip(("part", "x", "y", "z", "ry"), p)) for p in parts])
+        r = server.check_collisions(str(path))
+        path.unlink()
+        self.assertEqual(r["overlap_count"], len(r["overlaps"]))
+        return [(o["a"]["id"], o["b"]["id"]) for o in r["overlaps"]]
+
+    def test_parts_that_fit_do_not_collide(self):
+        for name, other in (
+            ("side by side", ("cup", 20)),
+            ("stacked", ("cup", 0, -24)),
+            ("overlap within the tolerance", ("cup", 19.2)),
+            ("bar in a hollow part", ("bar", 0, 50)),
+            ("only the bounding boxes overlap", ("cup", 21, 0, 21, 45)),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.overlaps(("cup",), other), [])
+
+    def test_overlapping_parts_collide(self):
+        for name, other in (
+            ("same place", ("cup",)),
+            ("same place, another part", ("cap",)),
+            ("half a stud", ("cup", 10)),
+            ("walls exactly inside each other", ("cup", 16)),
+            ("a little more than touching", ("cup", 18)),
+            ("sunk in", ("cup", 0, -20)),
+            ("stud in a wall", ("cup", 10, -24)),
+            ("bar through the wall", ("bar", 10, 20)),
+            ("turned", ("cup", 12, 0, 12, 45)),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.overlaps(("cup",), other), [(1, 2)])
+                self.assertEqual(self.overlaps(other, ("cup",)), [(1, 2)])
+                part, x, y, z, ry = (*other, *(0,) * 4)[:5]  # and in another place
+                self.assertEqual(self.overlaps(("cup", 500, 7, 3), (part, x + 500, y + 7, z + 3, ry)), [(1, 2)])
+
+    def test_collision_report(self):
+        path = self.model()
+        server.add_parts(path, [{"part": "cup"}, {"part": "cup", "x": 18}, {"part": "cap", "y": 100}, {"part": "cap", "y": 90}])
+        r = server.check_collisions(path)
+        self.assertEqual([(o["a"]["id"], o["b"]["id"]) for o in r["overlaps"]], [(3, 4), (1, 2)])  # deepest first
+        x, y, z = r["overlaps"][1]["at"]
+        self.assertTrue(8 <= x <= 10 and -4 <= y <= 24 and -10 <= z <= 10, (x, y, z))
+        r = server.check_collisions(path, limit=1)
+        self.assertEqual((r["checked"], r["overlap_count"], len(r["overlaps"])), (4, 2, 1))
+        self.assertEqual(server.check_collisions(path, tolerance=30)["overlap_count"], 0)
+        for tolerance in (-1, float("nan")):
+            with self.assertRaisesRegex(ValueError, "tolerance"):
+                server.check_collisions(path, tolerance=tolerance)
+
+    def test_collisions_with_submodels(self):
+        path = self.model()
+        server.create_submodel(path, "g")
+        server.add_parts(path, [{"part": "cup", "x": 40}], submodel="g")
+        server.add_parts(path, [{"part": "g", "ry": 90}, {"part": "cup", "z": -40}, {"part": "cup", "z": 40}])
+        r = server.check_collisions(path)
+        self.assertEqual([(o["a"]["id"], o["b"]["id"]) for o in r["overlaps"]], [(1, 2)])
+
+    def test_fitted_parts_may_overlap_a_little(self):
+        self.assertEqual(self.overlaps(("wheel",), ("tyre", 17)), [])
+        self.assertEqual(self.overlaps(("wheel",), ("tyre", 10)), [(1, 2)])
+        self.assertEqual(self.overlaps(("wheel",), ("wheel", 17)), [(1, 2)])
+        self.assertEqual(self.overlaps(("wheel",), ("cup", 17)), [(1, 2)])
 
     # ---- steps and names --------------------------------------------------
     def steps(self, path):
