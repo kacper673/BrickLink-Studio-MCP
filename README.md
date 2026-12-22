@@ -64,6 +64,7 @@ Claude Desktop (`claude_desktop_config.json`):
 |------|--------------|
 | `search_parts`, `get_part_info`, `list_colors` | Browse Studio's part and colour catalog |
 | `get_model_info`, `list_placements`, `get_parts_list` | Inspect a model |
+| `export_parts_list` | Write a BrickLink wanted list (`.xml`) or a parts list for Rebrickable (`.csv`) |
 | `render_model` | Render a PNG with part outlines, from one or several angles at once |
 | `check_collisions` | Find parts that run into each other, tested on their real shapes in any orientation |
 | `check_connections` | Find parts that no stud holds, and studs that run into a wall |
@@ -88,6 +89,11 @@ This is a 2×4 brick on the ground, a second one on top of it shifted by two stu
 front. Studs on the side of a brick work the same way (`"side": "front"`).
 
 Everything else uses LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU, 1 brick = 24 LDU. The Y axis points **down**.
+
+To order the bricks, let the assistant run `export_parts_list` with a destination ending in `.xml`, then paste the
+contents of the file on BrickLink under *Wanted List → Upload → Upload BrickLink XML format*. The tool only writes the
+file; it lists the parts that BrickLink has no number or colour for. A destination ending in `.csv` makes a list with
+Rebrickable's colour ids, which differ from LDraw's, for importing there.
 
 ## Agent skill: `lego-studio-design`
 
