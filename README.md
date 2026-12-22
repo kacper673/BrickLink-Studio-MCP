@@ -83,8 +83,18 @@ To use it in Claude Code, copy or link the folder into `.claude/skills/` of your
 
 ## Safety
 
-- The first time an `.io` file is modified, a `.io.bak` backup is created next to it.
+- Before every write the current file is copied to `<file>.prev`, so the latest edit can always be undone.
+- A version the running server did not write itself (e.g. one you saved in Studio) is also kept as `<file>.bak`, then
+  `.bak2` … `.bak10`. `.bak` is never overwritten; after ten, the oldest of the others is reused.
 - Tools read and write any path the server process can access. Only connect it to assistants you trust.
+
+## Tests
+
+```bash
+python -m unittest discover tests
+```
+
+The tests use a tiny generated part library, so Studio does not need to be installed.
 
 ## License
 

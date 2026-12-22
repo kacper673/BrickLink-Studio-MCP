@@ -9,20 +9,27 @@ Coordinates are LDraw units (LDU): 1 stud = 20 LDU, 1 plate = 8 LDU,
 """
 from __future__ import annotations
 
+import filecmp
+import functools
 import io
 import json
 import math
 import os
 import shutil
 import subprocess
+import threading
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
-from mcp.server.fastmcp import FastMCP, Image
 from PIL import Image as PILImage, ImageDraw
+
+try:
+    from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as MCPServer, Image  # mcp 1.x
 
 STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", r"C:\Program Files\Studio 2.0"))
 LDRAW_DIR = STUDIO_DIR / "ldraw"
@@ -30,7 +37,7 @@ DATA_DIR = STUDIO_DIR / "data"
 IO_PASSWORD = b"soho0909"  # old Studio versions encrypt the zip with this
 STALE_ENTRIES = {"model.ldr", "model2.ldr", "modelv2.ldr", "model.lxfml", ".info"}
 
-mcp = FastMCP(
+mcp = MCPServer(
     "bricklink-studio",
     instructions=(
         "Create and edit BrickLink Studio LEGO models (.io files). "
@@ -43,6 +50,21 @@ mcp = FastMCP(
         "and shift after remove_parts, so re-list before further id-based edits."
     ),
 )
+
+# mcp 2.x runs tools in worker threads. Every edit is a load-modify-save of a whole file and the
+# catalogue caches are filled lazily, so tools must run one at a time.
+_tool_lock = threading.RLock()
+
+
+def tool(fn: Callable) -> Callable:
+    """Register an MCP tool that never runs at the same time as another one."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _tool_lock:
+            return fn(*args, **kwargs)
+
+    mcp.tool()(locked)
+    return locked
 
 
 # --------------------------------------------------------------------------
@@ -292,7 +314,9 @@ class Model:
                     if n.startswith("CustomParts/") and n.lower().endswith(".dat"):
                         m.custom[norm_ref(n[len("CustomParts/"):])] = n
         else:
-            text = p.read_text(encoding="utf-8-sig", errors="replace")
+            text = p.read_bytes().decode("utf-8-sig", errors="replace")
+            if "\r\r\n" in text:  # written by an old version on Windows, which doubled the lines on each save
+                text = "\n".join(ln for ln in text.splitlines() if ln.strip())
         m._parse(text)
         return m
 
@@ -362,21 +386,22 @@ class Model:
             out.append("0 NOFILE")
         return "\r\n".join(out) + "\r\n"
 
-    def save(self) -> None:
+    def save(self, keep_entries: bool = True) -> None:
+        """Write the model. keep_entries carries over the other files (custom parts, ...) of an existing .io."""
         text = self.serialize()
-        if not self.is_io:
-            self.path.write_text(text, encoding="utf-8")
-            return
+        if self.is_io:
+            replace_file(self.path, lambda tmp: self._write_io(tmp, text, keep_entries))
+        else:
+            replace_file(self.path, lambda tmp: tmp.write_bytes(text.encode("utf-8")))
+        _geo_cache.pop(str(self.path), None)
+
+    def _write_io(self, tmp: Path, text: str, keep_entries: bool) -> None:
         data = ("\ufeff" + text).encode("utf-8")
         info = json.dumps({"version": studio_version(), "total_parts": self.total_parts()}, indent=2)
         small = self.total_parts() <= 400  # re-rendering the thumbnail of a big model is too slow per edit
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             zout.writestr("model.ldr", data)
-            if self.path.exists():
-                bak = self.path.with_suffix(self.path.suffix + ".bak")
-                if not bak.exists():
-                    shutil.copy2(self.path, bak)
+            if keep_entries and self.path.exists():
                 with zipfile.ZipFile(self.path) as zin:
                     for n in zin.namelist():
                         # derived copies of the model would be stale, Studio rebuilds them on save
@@ -389,8 +414,47 @@ class Model:
                 except Exception:
                     pass
             zout.writestr(".info", info)
-        os.replace(tmp, self.path)
-        _geo_cache.pop(str(self.path), None)
+
+
+MAX_BACKUPS = 10
+_written: dict[Path, tuple[int, int]] = {}  # file -> (mtime, size) right after this process wrote it
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size
+
+
+def back_up(path: Path) -> None:
+    """Keep the current contents of a file that is about to be overwritten.
+
+    <file>.prev is always the version before the latest write. A version this process did not write itself
+    (the user's own work) is also kept as <file>.bak, .bak2, ...; .bak is never overwritten, the oldest of
+    the others is reused once there are MAX_BACKUPS.
+    """
+    if not path.exists():
+        return
+    shutil.copy2(path, path.with_name(path.name + ".prev"))
+    if _written.get(path.resolve()) == _stamp(path):
+        return
+    slots = [path.with_name(f"{path.name}.bak{n if n > 1 else ''}") for n in range(1, MAX_BACKUPS + 1)]
+    used = [s for s in slots if s.exists()]
+    if any(filecmp.cmp(path, s, shallow=False) for s in used):
+        return
+    free = [s for s in slots if s not in used]
+    shutil.copy2(path, free[0] if free else min(slots[1:], key=lambda s: s.stat().st_mtime_ns))
+
+
+def replace_file(path: Path, write: Callable[[Path], Any]) -> None:
+    """Back up 'path', then replace it in one go with what write(tmp) produces."""
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}{path.suffix}.tmp")
+    try:
+        write(tmp)
+        back_up(path)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _written[path.resolve()] = _stamp(path)
 
 
 def _zread(z: zipfile.ZipFile, name: str) -> bytes:
@@ -664,7 +728,7 @@ def check_ref(model: Model, part: str) -> str:
 # --------------------------------------------------------------------------
 # Tools: catalog
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def search_parts(query: str, limit: int = 25, include_decorated: bool = False) -> list[dict]:
     """Search Studio's part catalog by description words and/or part number.
 
@@ -685,7 +749,7 @@ def search_parts(query: str, limit: int = 25, include_decorated: bool = False) -
             for h in hits[: max(1, min(limit, 200))]]
 
 
-@mcp.tool()
+@tool
 def get_part_info(part: str) -> dict:
     """Describe a part: catalog names and its bounding box in the part's own coordinates (LDU).
 
@@ -713,7 +777,7 @@ def get_part_info(part: str) -> dict:
     return info
 
 
-@mcp.tool()
+@tool
 def list_colors(query: str = "") -> list[dict]:
     """List Studio colours (optionally filtered by name). Use 'ldraw_code' or 'name' as the colour in other tools."""
     q = query.lower()
@@ -731,7 +795,7 @@ def list_colors(query: str = "") -> list[dict]:
 # --------------------------------------------------------------------------
 # Tools: reading models
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def get_model_info(path: str) -> dict:
     """Summarise a Studio model (.io, .ldr or .mpd): part count, steps, submodels, bounding box, colours used."""
     m = Model.load(path)
@@ -760,7 +824,7 @@ def get_model_info(path: str) -> dict:
     return info
 
 
-@mcp.tool()
+@tool
 def list_placements(path: str, submodel: str = "", step: int | None = None, part: str = "",
                     color: int | str | None = None, offset: int = 0, limit: int = 100) -> dict:
     """List the parts placed in a model (or one of its submodels) with their ids, positions and rotations.
@@ -783,7 +847,7 @@ def list_placements(path: str, submodel: str = "", step: int | None = None, part
             "placements": [p.as_dict() for p in ps[offset: offset + limit]]}
 
 
-@mcp.tool()
+@tool
 def get_parts_list(path: str, submodel: str = "") -> list[dict]:
     """Bill of materials: every part/colour combination in the model with quantities (submodels expanded)."""
     m = Model.load(path)
@@ -797,7 +861,7 @@ def get_parts_list(path: str, submodel: str = "") -> list[dict]:
     return out
 
 
-@mcp.tool()
+@tool
 def render_model(path: str, azimuth: float = 35, elevation: float = 25, width: int = 900, height: int = 700,
                  submodel: str = "", highlight_ids: list[int] | None = None) -> Image:
     """Render a picture of the model so you can see what it looks like.
@@ -812,7 +876,7 @@ def render_model(path: str, azimuth: float = 35, elevation: float = 25, width: i
     return Image(data=render_png(m, sub, azimuth, elevation, width, height, highlight_ids), format="png")
 
 
-@mcp.tool()
+@tool
 def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limit: int = 50) -> dict:
     """Heuristic overlap check: reports pairs of parts whose stud-less bounding boxes intersect.
 
@@ -856,7 +920,7 @@ def check_collisions(path: str, submodel: str = "", tolerance: float = 0.5, limi
 # --------------------------------------------------------------------------
 # Tools: creating and editing
 # --------------------------------------------------------------------------
-@mcp.tool()
+@tool
 def create_model(path: str, name: str = "", author: str = "", overwrite: bool = False) -> dict:
     """Create a new, empty Studio model. 'path' should end in .io (or .ldr for plain LDraw)."""
     p = Path(path).expanduser()
@@ -865,16 +929,14 @@ def create_model(path: str, name: str = "", author: str = "", overwrite: bool = 
     if p.exists() and not overwrite:
         raise FileExistsError(f"{p} already exists. Pass overwrite=true to replace it.")
     p.parent.mkdir(parents=True, exist_ok=True)
-    if p.exists():
-        p.unlink()
     m = Model(p)
     title = name or p.stem
     m.subs.append(Sub(p.name, new_sub_header(title, title, author)))
-    m.save()
+    m.save(keep_entries=False)
     return {"path": str(p), "name": title}
 
 
-@mcp.tool()
+@tool
 def add_parts(path: str, parts: list[dict], submodel: str = "", step: int | None = None,
               new_step: bool = False) -> dict:
     """Add parts to a model. Each item of 'parts' is an object:
@@ -921,6 +983,7 @@ def add_parts(path: str, parts: list[dict], submodel: str = "", step: int | None
 
 
 def _select(sub: Sub, ids: list[int]) -> list[Placement]:
+    ids = list(dict.fromkeys(ids))  # a repeated id must not be edited, copied or deleted twice
     ps = {p.id: p for p in sub.placements()}
     missing = [i for i in ids if i not in ps]
     if missing:
@@ -928,7 +991,7 @@ def _select(sub: Sub, ids: list[int]) -> list[Placement]:
     return [ps[i] for i in ids]
 
 
-@mcp.tool()
+@tool
 def remove_parts(path: str, ids: list[int], submodel: str = "") -> dict:
     """Delete placements by id. Ids of the remaining placements shift down afterwards, so list again."""
     m = Model.load(path)
@@ -939,7 +1002,7 @@ def remove_parts(path: str, ids: list[int], submodel: str = "") -> dict:
     return {"removed": len(set(ids)), "total_parts": m.total_parts()}
 
 
-@mcp.tool()
+@tool
 def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str | None = None,
                  part: str | None = None, move: list[float] | None = None,
                  position: list[float] | None = None, rotate: list[float] | None = None,
@@ -980,7 +1043,7 @@ def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str
     return {"updated": len(sel), "placements": [after[i].as_dict() for i in ids[:50]]}
 
 
-@mcp.tool()
+@tool
 def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> dict:
     """Create a submodel (a reusable group, like Studio's 'Create into Submodel').
 
@@ -1010,7 +1073,7 @@ def create_submodel(path: str, name: str, from_ids: list[int] | None = None) -> 
     return result
 
 
-@mcp.tool()
+@tool
 def add_step(path: str, after_id: int, submodel: str = "") -> dict:
     """Start a new building step right after the given placement id (splits the step it is in)."""
     m = Model.load(path)
@@ -1021,7 +1084,7 @@ def add_step(path: str, after_id: int, submodel: str = "") -> dict:
     return {"steps": sub.step_count()}
 
 
-@mcp.tool()
+@tool
 def convert_model(source: str, destination: str, overwrite: bool = False) -> dict:
     """Convert between Studio .io and LDraw .ldr/.mpd (e.g. import an LDraw file as a new .io, or export one)."""
     src = Model.load(source)
@@ -1032,10 +1095,8 @@ def convert_model(source: str, destination: str, overwrite: bool = False) -> dic
         raise FileExistsError(f"{dst} already exists. Pass overwrite=true to replace it.")
     dst.parent.mkdir(parents=True, exist_ok=True)
     if src.is_io and dst.suffix.lower() == ".io":
-        shutil.copy2(src.path, dst)
+        replace_file(dst, lambda tmp: shutil.copyfile(src.path, tmp))
         return {"path": str(dst), "total_parts": src.total_parts()}
-    if dst.exists():
-        dst.unlink()
     out = Model(dst)
     out.subs = src.subs
     if out.is_io:
@@ -1043,12 +1104,12 @@ def convert_model(source: str, destination: str, overwrite: bool = False) -> dic
         if not any(ln.startswith("0 NumOfBricks:") for ln in out.subs[0].lines):
             n = next((i for i, ln in enumerate(out.subs[0].lines) if ln.split()[:1] == ["1"]), len(out.subs[0].lines))
             out.subs[0].lines.insert(n, "0 NumOfBricks:  0")
-    out.save()
+    out.save(keep_entries=False)
     note = "Custom parts stored inside the .io are not included in LDraw output." if src.custom and not out.is_io else ""
     return {"path": str(dst), "total_parts": out.total_parts(), **({"note": note} if note else {})}
 
 
-@mcp.tool()
+@tool
 def open_in_studio(path: str) -> dict:
     """Open a model in the BrickLink Studio application so the user can see and continue editing it."""
     p = Path(path).expanduser().resolve()
