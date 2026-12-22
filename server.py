@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 import studio_collide
 import studio_render
+from studio_history import History
 
 try:
     from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x
@@ -57,13 +58,16 @@ mcp = MCPServer(
         "bounds before placing it, render_model to look at the result and "
         "check_collisions and check_connections to catch overlaps and loose parts. "
         "Placement ids are 1-based per submodel and follow the file order: remove_parts, create_submodel "
-        "and adding parts to an earlier step shift them, so re-list before further id-based edits."
+        "and adding parts to an earlier step shift them, so re-list before further id-based edits. "
+        "Every edit is kept as a version: use undo to take one back and compare_models to see what changed, "
+        "also after the user has edited the model in Studio."
     ),
 )
 
 # mcp 2.x runs tools in worker threads. Every edit is a load-modify-save of a whole file and the
 # catalogue caches are filled lazily, so tools must run one at a time.
 _tool_lock = threading.RLock()
+_running: list[str] = []  # names of the tools being run, outermost first
 
 
 def tool(fn: Callable) -> Callable:
@@ -71,7 +75,11 @@ def tool(fn: Callable) -> Callable:
     @functools.wraps(fn)
     def locked(*args, **kwargs):
         with _tool_lock:
-            return fn(*args, **kwargs)
+            _running.append(fn.__name__)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _running.pop()
 
     @functools.wraps(fn)
     def for_client(*args, **kwargs):
@@ -474,15 +482,13 @@ def _stamp(path: Path) -> tuple[int, int]:
 
 
 def back_up(path: Path) -> None:
-    """Keep the current contents of a file that is about to be overwritten.
+    """Keep the current contents of a file that is about to be overwritten, if this process did not write them.
 
-    <file>.prev is always the version before the latest write. A version this process did not write itself
-    (the user's own work) is also kept as <file>.bak, .bak2, ...; .bak is never overwritten, the oldest of
-    the others is reused once there are MAX_BACKUPS.
+    Such a version (the user's own work) is kept as <file>.bak, .bak2, ... for good, while the history is limited.
+    .bak is never overwritten, the oldest of the others is reused once there are MAX_BACKUPS.
     """
     if not path.exists():
         return
-    shutil.copy2(path, path.with_name(path.name + ".prev"))
     if _written.get(path.resolve()) == _stamp(path):
         return
     slots = [path.with_name(f"{path.name}.bak{n if n > 1 else ''}") for n in range(1, MAX_BACKUPS + 1)]
@@ -494,15 +500,42 @@ def back_up(path: Path) -> None:
 
 
 def replace_file(path: Path, write: Callable[[Path], Any]) -> None:
-    """Back up 'path', then replace it in one go with what write(tmp) produces."""
+    """Replace 'path' in one go with what write(tmp) produces, and keep the old and new contents in its history."""
+    if path.resolve().parent.name.endswith(".history"):
+        raise ValueError(f"{path} is an earlier version of a model and must not be changed. "
+                         "Use restore_version, or convert_model to make a copy.")
     tmp = path.with_name(f"{path.stem}.{os.getpid()}{path.suffix}.tmp")
+    history = History(path)
     try:
         write(tmp)
+        back_up(path)
+        history.sync()
+        version = history.store(tmp)
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            history.discard(version)
+            raise
+    finally:
+        tmp.unlink(missing_ok=True)
+    _written[path.resolve()] = _stamp(path)
+    history.commit(version, _running[0] if _running else "script")
+
+
+def go_to(history: History, version: int) -> None:
+    """Make a version of the history the current contents of the model file."""
+    path = history.path
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}{path.suffix}.tmp")
+    try:
+        shutil.copyfile(history.file(version), tmp)
         back_up(path)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
     _written[path.resolve()] = _stamp(path)
+    _geo_cache.pop(str(path), None)
+    history.current = version
+    history.save()
 
 
 def _zread(z: zipfile.ZipFile, name: str) -> bytes:
@@ -1844,6 +1877,198 @@ def add_step(path: str, after_id: int, submodel: str = "") -> dict:
     sub.lines.insert(p.line + 1, "0 STEP")
     m.save()
     return {"steps": sub.step_count()}
+
+
+# --------------------------------------------------------------------------
+# Versions
+# --------------------------------------------------------------------------
+def _differences(old: Sub, new: Sub) -> dict[str, list]:
+    """What was done to the placements of a (sub)model. Entries are placements, or (old, new) pairs."""
+    def key(p):
+        return norm_ref(p.ref), p.color, *(np.round(p.pos, 2) + 0.0), *(np.round(p.rot, 3) + 0.0).flat
+
+    def take_pairs(group):
+        """Pair up what is left on both sides by group(placement): in file order, or the nearest if some have no pair."""
+        groups: dict[Any, tuple[list, list]] = {}
+        for k, side in enumerate((left, right)):
+            for p in side:
+                groups.setdefault(group(p), ([], []))[k].append(p)
+        pairs = []
+        for ps, qs in groups.values():
+            if len(ps) != len(qs) and ps and qs:
+                far = np.linalg.norm(np.array([p.pos for p in ps])[:, None] - np.array([q.pos for q in qs]), axis=2)
+                chosen: list[tuple[int, int]] = []
+                for i, j in zip(*np.unravel_index(np.argsort(far, axis=None, kind="stable"), far.shape)):
+                    if len(chosen) == min(far.shape):
+                        break
+                    if np.isfinite(far[i, j]):
+                        chosen.append((i, j))
+                        far[i], far[:, j] = np.inf, np.inf
+                ps, qs = [ps[i] for i, _ in chosen], [qs[j] for _, j in chosen]
+            pairs += zip(ps, qs)
+        pairs.sort(key=lambda pair: pair[1].id)
+        used = {id(p) for pair in pairs for p in pair}
+        left[:], right[:] = ([p for p in side if id(p) not in used] for side in (left, right))
+        return pairs
+
+    left, right = old.placements(), new.placements()
+    same = take_pairs(key)
+    out = {
+        "recolored": take_pairs(lambda p: (key(p)[0], key(p)[2:])),
+        "replaced": take_pairs(lambda p: key(p)[2:]),
+        "moved": take_pairs(lambda p: key(p)[:2]),
+        "other_step": [(p, q) for p, q in same if p.step != q.step],
+    }
+    return {"added": right, "removed": left, **out}
+
+
+def compare(old: Model, new: Model, limit: int = 30) -> dict:
+    """The report of compare_models."""
+    def describe(kind, entry):
+        if kind in ("added", "removed"):
+            d = entry.as_dict()
+            return {k: d[k] for k in ("id", "part", "color_name", "pos")}
+        p, q = (e.as_dict() for e in entry)
+        d = {"id": q["id"], "old_id": p["id"], "part": q["part"]}
+        if kind == "moved":
+            d.update({"from": p["pos"], "to": q["pos"]})
+            if not np.allclose(entry[0].rot, entry[1].rot, atol=1e-3):
+                d["rotated"] = True
+        else:
+            field = {"recolored": "color_name", "replaced": "part", "other_step": "step"}[kind]
+            d.update({"from": p[field], "to": q[field]})
+        return d
+
+    # the main model may have another name; submodels are told apart by theirs
+    pairs = [(old.subs[0], new.subs[0])] + [(s, t) for s in old.subs[1:] for t in new.subs[1:] if s.name.lower() == t.name.lower()]
+    paired = {id(s) for pair in pairs for s in pair}
+    counts: dict[str, int] = {}
+    changes = []
+    for n, (s, t) in enumerate(pairs):
+        found = {k: v for k, v in _differences(s, t).items() if v}
+        for k, v in found.items():
+            counts[k] = counts.get(k, 0) + len(v)
+        if found:
+            changes.append({"submodel": t.name if n else "", **{k: [describe(k, e) for e in v[:limit]] for k, v in found.items()}})
+    result = {"counts": counts, "changes": changes}
+    for name, one, other in (("submodels_added", new, old), ("submodels_removed", old, new)):
+        names = [s.name for s in one.subs[1:] if id(s) not in paired]
+        if names:
+            result[name] = names
+    return {"same_parts": not counts and len(result) == 2, **result,
+            "total_parts": {"old": old.total_parts(), "new": new.total_parts()}}
+
+
+def summary(report: dict) -> str:
+    texts = [f"{n} {kind.replace('other_step', 'in another step')}" for kind, n in report["counts"].items()]
+    texts += [f"{len(report[k])} {k.replace('_', ' ')}" for k in ("submodels_added", "submodels_removed") if k in report]
+    return ", ".join(texts) or "no part changed"
+
+
+def _history(path: str) -> tuple[History, Model]:
+    m = Model.load(path)  # also checks that the file exists
+    return History(m.path), m
+
+
+def _went_to(history: History, before: Model, version: int) -> dict:
+    go_to(history, version)
+    now = Model.load(str(history.path))
+    return {"version": version, "changes": summary(compare(before, now)), "total_parts": now.total_parts()}
+
+
+@tool
+def undo(path: str, steps: int = 1) -> dict:
+    """Take back the latest edits of a model. redo brings them back.
+
+    Stops at a version that was saved outside this server, e.g. by the user in Studio. Placement ids are those of
+    the earlier version again. 'changes' says what going back did, e.g. "2 removed" after undoing add_parts.
+    """
+    if steps < 1:
+        raise ValueError("steps must be at least 1")
+    history, m = _history(path)
+    history.sync()
+    undone = [history.current, *history.earlier(steps)]
+    actions = [history.versions[n]["action"] for n in undone[:-1]]
+    return {"undone": actions, **_went_to(history, m, undone[-1])}
+
+
+@tool
+def redo(path: str, steps: int = 1) -> dict:
+    """Bring back edits that undo has taken back. Not possible any more once the model has been edited after the undo;
+    use restore_version then."""
+    if steps < 1:
+        raise ValueError("steps must be at least 1")
+    history, m = _history(path)
+    history.sync()
+    versions = history.later(steps)
+    return {"redone": [history.versions[n]["action"] for n in versions], **_went_to(history, m, versions[-1])}
+
+
+@tool
+def list_versions(path: str, limit: int = 15) -> dict:
+    """List the kept versions of a model, newest first: what made each one, when, and what changed in it.
+
+    'made_from' is the version that was edited; 'file' can be passed to any tool that reads a model, such as
+    render_model or list_placements. Up to 50 versions are kept in the folder <model>.history.
+    """
+    history, _ = _history(path)
+    versions = sorted(history.versions, reverse=True)
+    loaded: dict[int, Model] = {}
+
+    def load(n):
+        if n not in loaded:
+            loaded[n] = Model.load(str(history.file(n)))
+        return loaded[n]
+
+    rows = []
+    for n in versions[:max(1, limit)]:
+        v = history.versions[n]
+        row = {"version": n, "time": v["time"], "action": v["action"], "total_parts": load(n).total_parts()}
+        if v["parent"] in history.versions:
+            row.update(made_from=v["parent"], changes=summary(compare(load(v["parent"]), load(n))))
+        rows.append({**row, "file": str(history.file(n))})
+    return {"current": history.current, "changed_outside_since": history.changed_outside(),
+            "version_count": len(versions), "versions": rows}
+
+
+@tool
+def restore_version(path: str, version: int) -> dict:
+    """Make any kept version (see list_versions) the current model again. The present contents are kept as a version too."""
+    history, m = _history(path)
+    if version not in history.versions:
+        raise ValueError(f"No version {version}; there are {sorted(history.versions)}")
+    history.sync()
+    if version not in history.versions:  # dropped just now to make room
+        raise ValueError(f"Version {version} is no longer kept")
+    return _went_to(history, m, version)
+
+
+@tool
+def compare_models(path: str, version: int | None = None, other: str = "", limit: int = 30) -> dict:
+    """Show which parts were added, removed, moved, recolored, replaced or put into another step in a model.
+
+    By default compares with the version before the latest change; if the user has saved the model in Studio since the
+    server's last edit, that shows what the user changed. A part that was removed while the same one was added
+    elsewhere counts as moved. 'version' compares with a certain version (see
+    list_versions), 'other' with another model file instead. 'id' values are those in 'path', 'old_id' and the ids
+    under 'removed' those in the older version. Pass new ids to render_model(highlight_ids=...) to see them.
+    """
+    if version is not None and other:
+        raise ValueError("Give either version or other, not both")
+    history, new = _history(path)
+    if other:
+        old, name = Model.load(other), {"compared_with": other}
+    else:
+        if version is None:
+            version = history.current
+            if version is not None and not history.changed_outside():
+                version = history.versions[version]["parent"]
+            if version not in history.versions:
+                raise ValueError("No earlier version is kept; pass 'version' or 'other'")
+        elif version not in history.versions:
+            raise ValueError(f"No version {version}; there are {sorted(history.versions)}")
+        old, name = Model.load(str(history.file(version))), {"compared_with": version}
+    return {**name, **compare(old, new, max(1, limit))}
 
 
 @tool

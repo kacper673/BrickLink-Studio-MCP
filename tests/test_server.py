@@ -122,7 +122,7 @@ class ServerTest(unittest.TestCase):
     # ---- mcp SDK ----------------------------------------------------------
     def test_tools_are_registered_with_their_parameters(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(len(tools), 20)
+        self.assertEqual(len(tools), 25)
         schema = tools["add_parts"].model_dump(by_alias=True)["inputSchema"]
         self.assertEqual(set(schema["properties"]), {"path", "parts", "submodel", "step", "new_step"})
         self.assertEqual(set(schema["required"]), {"path", "parts"})
@@ -176,7 +176,8 @@ class ServerTest(unittest.TestCase):
                 path = self.dir / f"p{ext}"
                 self.model(0, 20, path=path)
                 server.remove_parts(str(path), [1, 2])
-                self.assertEqual(self.bak(".prev", path), [0, 20])
+                server.undo(str(path))
+                self.assertEqual(self.xs(path), [0, 20])
 
     def test_versions_saved_outside_the_server_are_kept(self):
         path = self.model(0)
@@ -235,6 +236,164 @@ class ServerTest(unittest.TestCase):
                 server.add_parts(path, bricks(20))
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.dir.glob("*.tmp")), [])
+
+    # ---- versions ---------------------------------------------------------
+    def save_outside(self, *xs):
+        """What happens when the user saves the model in Studio."""
+        other = self.dir / f"studio.{self.path.name}"
+        self.model(*xs, path=other)
+        self.path.write_bytes(other.read_bytes())
+        other.unlink()
+
+    def test_undo_and_redo_several_edits(self):
+        for ext in (".io", ".ldr"):
+            with self.subTest(ext):
+                self.path = self.dir / f"u{ext}"
+                path = self.model(0)
+                server.add_parts(path, bricks(20))
+                saved = self.path.read_bytes()
+                server.update_parts(path, [1], color=36)
+                r = server.undo(path)
+                self.assertEqual((r["undone"], r["changes"], r["total_parts"]), (["update_parts"], "1 recolored", 2))
+                self.assertEqual(self.path.read_bytes(), saved)
+                r = server.undo(path, steps=2)
+                self.assertEqual((r["undone"], r["changes"], self.xs()), (["add_parts"] * 2, "2 removed", []))
+                before = self.path.read_bytes()
+                with self.assertRaisesRegex(ValueError, "Nothing to undo"):
+                    server.undo(path)
+                with self.assertRaisesRegex(ValueError, "Only 3 edits can be redone"):
+                    server.redo(path, steps=4)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(server.redo(path, steps=3)["redone"], ["add_parts", "add_parts", "update_parts"])
+                self.assertEqual(server.list_placements(path)["placements"][0]["color"], 36)
+                with self.assertRaisesRegex(ValueError, "Nothing to redo"):
+                    server.redo(path)
+
+    def test_an_edit_after_an_undo_keeps_the_undone_version(self):
+        path = self.model(0)
+        server.add_parts(path, bricks(20))
+        server.undo(path)
+        server.add_parts(path, bricks(40))
+        self.assertEqual(self.xs(), [0, 40])
+        with self.assertRaises(ValueError):
+            server.redo(path)
+        r = server.list_versions(path)
+        self.assertEqual([(v["version"], v.get("made_from"), v.get("changes"), v["total_parts"]) for v in r["versions"]],
+                         [(4, 2, "1 added", 2), (3, 2, "1 added", 2), (2, 1, "1 added", 1), (1, None, None, 0)])
+        self.assertEqual((r["current"], r["changed_outside_since"]), (4, False))
+        server.restore_version(path, 3)
+        self.assertEqual(self.xs(), [0, 20])
+        self.assertEqual(self.xs(r["versions"][0]["file"]), [0, 40])  # versions can be read like any model
+        with self.assertRaisesRegex(ValueError, "No version 9"):
+            server.restore_version(path, 9)
+
+    def test_undo_does_not_drop_what_the_user_saved(self):
+        path = self.model(0)
+        self.save_outside(0, 100)
+        self.assertTrue(server.list_versions(path)["changed_outside_since"])
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "saved outside the server"):
+                server.undo(path)
+            self.assertEqual(self.xs(), [0, 100])
+        server.add_parts(path, bricks(200))
+        with self.assertRaisesRegex(ValueError, "saved outside the server"):
+            server.undo(path, steps=2)
+        self.assertEqual(server.undo(path)["undone"], ["add_parts"])
+        self.assertEqual(self.xs(), [0, 100])
+        server.restore_version(path, 2)  # on purpose it is possible, and the user's version is kept
+        self.assertEqual(self.xs(), [0])
+        user = next(v for v in server.list_versions(path)["versions"] if v["action"] == "saved outside the server")
+        self.assertEqual(self.xs(user["file"]), [0, 100])
+
+    def test_versions_made_before_a_restart_or_without_a_history(self):
+        self.path = self.dir / "m.ldr"
+        self.path.write_text(f"0 x\n1 71 5 0 0 {IDENTITY} 3005.dat\n", encoding="utf-8")
+        path = str(self.path)
+        with self.assertRaisesRegex(ValueError, "No earlier version"):
+            server.compare_models(path)
+        server.add_parts(path, bricks(20))
+        with mock.patch.object(server, "_written", {}):  # a new process
+            server.undo(path)
+        self.assertEqual(self.xs(), [5])
+        index = self.dir / "m.ldr.history" / "index.json"
+        index.write_text("damaged", encoding="utf-8")
+        server.add_parts(path, bricks(40))
+        self.assertEqual(server.undo(path) and self.xs(), [5])
+        self.assertEqual({len(self.xs(v["file"])) for v in server.list_versions(path)["versions"]}, {1, 2})
+
+    def test_history_is_limited(self):
+        with mock.patch("studio_history.MAX_VERSIONS", 4):
+            path = self.model(0, path=self.dir / "m.ldr")
+            for _ in range(6):
+                server.update_parts(path, [1], move=[1, 0, 0])
+            self.assertEqual([v["version"] for v in server.list_versions(path)["versions"]], [8, 7, 6, 5])
+            self.assertEqual(len(list((self.dir / "m.ldr.history").glob("*.ldr"))), 4)
+            with self.assertRaisesRegex(ValueError, "Only 3 edits"):
+                server.undo(path, steps=4)
+            server.undo(path, steps=3)
+        with mock.patch("studio_history.MAX_BYTES", 1):
+            server.update_parts(path, [1], move=[1, 0, 0])
+        self.assertEqual(server.list_versions(path)["version_count"], 2)  # undo always works
+        server.undo(path)
+
+    def test_versions_cannot_be_edited(self):
+        path = self.model(0)
+        file = server.list_versions(path)["versions"][0]["file"]
+        with self.assertRaisesRegex(ValueError, "must not be changed"):
+            server.add_parts(file, bricks(20))
+        self.assertEqual(self.xs(file), [0])
+
+    def test_edit_that_cannot_replace_the_file_leaves_no_version(self):
+        path = self.model(0)
+        with mock.patch.object(server.os, "replace", side_effect=PermissionError("open in another program")):
+            with self.assertRaises(PermissionError):
+                server.add_parts(path, bricks(20))
+        self.assertEqual((self.xs(), server.list_versions(path)["version_count"]), ([0], 2))
+        self.assertEqual(len(list((self.dir / "m.io.history").glob("*.io"))), 2)
+
+    def test_compare_models(self):
+        path = self.model(0, 20, 40, 60, 60)
+        server.create_submodel(path, "g")
+        server.add_parts(path, bricks(0), submodel="g")
+        old = server.list_versions(path)["current"]
+        server.update_parts(path, [1], color=36)
+        server.update_parts(path, [2], move=[0, 8, 0], rotate=[0, 90, 0])
+        server.update_parts(path, [3], part="cup")
+        server.remove_parts(path, [5])
+        server.add_parts(path, [{"part": "3005", "x": 500, "color": 36}], new_step=True)
+        server.add_parts(path, bricks(20), submodel="g")
+        server.create_submodel(path, "h")
+        r = server.compare_models(path, version=old)
+        self.assertEqual(r["counts"], {"recolored": 1, "moved": 1, "replaced": 1, "removed": 1, "added": 2})
+        main, g = r["changes"]
+        self.assertEqual((main["submodel"], g["submodel"], r["submodels_added"]), ("", "g", ["h"]))
+        self.assertEqual(main["moved"], [{"id": 2, "old_id": 2, "part": "3005.dat", "from": [20, 0, 0], "to": [20, 8, 0],
+                                          "rotated": True}])
+        self.assertEqual([(main["recolored"][0][k]) for k in ("id", "from")], [1, "Light Bluish Gray"])
+        self.assertEqual([(main["replaced"][0][k]) for k in ("id", "from", "to")], [3, "3005.dat", "cup.dat"])
+        self.assertEqual((main["removed"][0]["id"], main["added"][0]["id"]), (5, 5))
+        self.assertFalse(r["same_parts"])
+        self.assertEqual(server.compare_models(path)["submodels_added"], ["h"])  # the latest edit only
+        self.assertTrue(server.compare_models(path, other=path)["same_parts"])
+
+    def test_compare_pairs_moved_parts_with_the_nearest(self):
+        a, b = str(self.dir / "a.ldr"), str(self.dir / "b.ldr")
+        self.model(0, 100, 200, path=a)
+        self.model(108, 208, path=b)
+        r = server.compare_models(b, other=a)
+        self.assertEqual(r["counts"], {"removed": 1, "moved": 2})
+        self.assertEqual([(m["from"][0], m["to"][0]) for m in r["changes"][0]["moved"]], [(100, 108), (200, 208)])
+        self.assertEqual(r["changes"][0]["removed"][0]["pos"][0], 0)
+        server.add_parts(b, bricks(208))  # one of two parts in the same place
+        self.assertEqual(server.compare_models(b)["counts"], {"added": 1})
+
+    def test_compare_shows_what_the_user_changed(self):
+        path = self.model(0, 20)
+        self.save_outside(0, 20, 40)
+        r = server.compare_models(path)
+        self.assertEqual((r["counts"], r["changes"][0]["added"][0]["pos"]), ({"added": 1}, [40, 0, 0]))
+        with self.assertRaisesRegex(ValueError, "not both"):
+            server.compare_models(path, version=1, other=path)
 
     # ---- add_parts input --------------------------------------------------
     def assertRejected(self, message, fn, *args, **kwargs):

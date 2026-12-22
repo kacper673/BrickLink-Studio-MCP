@@ -72,6 +72,8 @@ Claude Desktop (`claude_desktop_config.json`):
 | `copy_parts`, `mirror_parts` | Repeat parts in a row or circle / add their mirror image, swapping left and right parts |
 | `add_parts`, `update_parts`, `remove_parts` | Edit placements by coordinates |
 | `create_submodel`, `add_step` | Structure the model and build steps |
+| `undo`, `redo`, `list_versions`, `restore_version` | Take back edits, or return to any earlier version |
+| `compare_models` | Show what changed since a version (e.g. what you did in Studio), or between two files |
 | `open_in_studio` | Open the model in Studio |
 
 With `place_parts` an assistant names a part and a stud instead of computing coordinates:
@@ -121,7 +123,9 @@ Either way, the scripts need the Python environment from [Installation](#install
 
 ## Safety
 
-- Before every write the current file is copied to `<file>.prev`, so the latest edit can always be undone.
+- Every version is kept in the folder `<file>.history` next to the model (the latest 50, up to 200 MB), as normal model
+  files. `undo` never goes back past a version you saved yourself, e.g. in Studio; only `restore_version` does. You can
+  delete the folder at any time.
 - A version the running server did not write itself (e.g. one you saved in Studio) is also kept as `<file>.bak`, then
   `.bak2` … `.bak10`. `.bak` is never overwritten; after ten, the oldest of the others is reused.
 - Tools read and write any path the server process can access. Only connect it to assistants you trust.

@@ -189,7 +189,8 @@ LDraw colour codes used: Black 0, White 15, Dark Red 320, Sand Blue 379, Light B
 
 - **Render after every change and look at it critically before reporting.** Several "improvements" (raised cheekbones,
   straight strips over the crown, armpit fillers) were worse and had to be reverted in the same pass.
-- **Change one feature per pass** and keep the previous version's lines easy to restore.
+- **Change one feature per pass** and keep the previous version's lines easy to restore. For edits made with the MCP
+  tools, `undo` does that, and `compare_models` shows what a pass (or the user, in Studio) changed.
 - Deliver a close-up of the area changed, not only the full model.
 - Keep the build script as the source of truth; regenerate the `.ldr` and `.io` every time.
 - Report what is still weak. The connection check proves that a stud holds a part, not that the hold is strong:

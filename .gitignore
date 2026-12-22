@@ -11,6 +11,7 @@ venv/
 *.ldr.bak*
 *.mpd.bak*
 *.prev
+*.history/
 *.io.tmp
 *.ldr.tmp
 *.mpd.tmp
