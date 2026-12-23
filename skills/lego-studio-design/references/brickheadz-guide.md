@@ -34,6 +34,7 @@ models of 76 official sets. **Seen** facts were read from product photos of 194 
 4. **Copy the nearest example** from `examples/` and rename it:
    - `build_brickheadz_geralt.py`: a person with hair, beard, jerkin, medallion, swords on the back
    - `build_brickheadz_chief.py`: a helmet with a visor and no eyes, armour, shoes, backpack
+   - `build_brickheadz_galactus.py`: an open face under a helmet much taller than the cube, horns on a double clip
    - `build_brickheadz_fox.py`: `size=3`, an animal with snout, ears and tail
    - `build_brickheadz_recipes.py`: robe, beard over the chest, hat with a brim, staff; a figure floating on a clear column; several figures
 5. **Bare figure first**: skin, clothes, eyes. Render it. It should already look like a BrickHeadz.

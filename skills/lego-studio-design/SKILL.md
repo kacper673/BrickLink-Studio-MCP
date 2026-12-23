@@ -59,6 +59,7 @@ Files in this skill (paths relative to this folder):
 | `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
 | `examples/build_brickheadz_geralt.py` | BrickHeadz: a person with hair, beard and swords |
 | `examples/build_brickheadz_chief.py` | BrickHeadz: a helmet with a visor, armour (compare `build_chief.py`) |
+| `examples/build_brickheadz_galactus.py` | BrickHeadz: a helmet with a second storey, chevron horns on clips (compare `build_galactus.py`) |
 | `examples/build_brickheadz_fox.py` | BrickHeadz, small size: an animal with snout, ears and tail |
 | `examples/build_brickheadz_recipes.py` | BrickHeadz: robe, hat, staff; a floating ghost; two figures in one model |
 | `scripts/find_server.py` | Locates and imports the MCP server; used by the other scripts |

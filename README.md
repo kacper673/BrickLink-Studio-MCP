@@ -121,6 +121,8 @@ set catalogue. Ask an agent to "make a BrickHeadz of X", or call `get_design_gui
 
 ![Figures built by following the BrickHeadz guide: Geralt, Master Chief, a fox cub, a wizard and a ghost](docs/images/brickheadz-examples.png)
 
+![Galactus as a BrickHeadz-style figure: front, three-quarter, side and back views](docs/images/brickheadz-galactus.png)
+
 The tools that come with it:
 
 - `scripts/helmet.py`: stand, core and panels; turns a solid shape into bonded plates, tiles and curved slopes
@@ -129,7 +131,8 @@ The tools that come with it:
 - `scripts/check.py`: the connection and collision checks in one report, plus gaps under curved slopes and parts on a single stud
 - `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
 - `examples/`: `build_chief.py`, `build_deadpool.py`, `build_galactus.py`, `build_recipes.py`, the full bust `build_vision.py`, and the figures
-  `build_brickheadz_geralt.py`, `build_brickheadz_chief.py`, `build_brickheadz_fox.py`, `build_brickheadz_recipes.py`
+  `build_brickheadz_geralt.py`, `build_brickheadz_chief.py`, `build_brickheadz_galactus.py`,
+  `build_brickheadz_fox.py`, `build_brickheadz_recipes.py`
 
 To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link
 the scripts find `server.py` in this repository by themselves:
