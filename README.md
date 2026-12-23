@@ -108,6 +108,10 @@ Star Wars Helmet Collection and the Marvel / DC masks: chassis, height maps, fea
 Ask an agent to "build the head of X" and it has a workflow to follow. An MCP client without the skill can read it with the
 `get_design_guide` tool.
 
+![Galactus in his classic helmet, built by script: front, three-quarter, side and back views](docs/images/galactus.png)
+
+*Galactus, 551 parts ([`build_galactus.py`](skills/lego-studio-design/examples/build_galactus.py)): a three-tier crown and two horns locked at an exact 3-4-5 angle.*
+
 ![Two heads built by following the helmet guide: Master Chief (studded) and Deadpool (smooth)](docs/images/helmet-examples.png)
 
 For small blocky figures in the style of LEGO BrickHeadz there is a [BrickHeadz guide](skills/lego-studio-design/references/brickheadz-guide.md),

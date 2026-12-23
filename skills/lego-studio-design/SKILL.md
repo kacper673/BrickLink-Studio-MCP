@@ -240,6 +240,6 @@ LDraw colour codes used: Black 0, White 15, Dark Red 320, Sand Blue 379, Light B
 
 - The checks assume that hinges, clips and pins hold when they meet, and know nothing about friction, weight or build order.
 - No check whether a part exists in the chosen colour.
-- Vision bust: 46 curved slopes have an open step under their thick half (`check.py` lists them); the cape is a plain brick wall with a
-  stepped collar; no nameplate on the pedestal.
+- Vision bust: the undersides of the cape plates show from below, the studs on the crown and shoulders are bare, no nameplate on the pedestal.
+  Its `curve()` helper is worth copying for hand-placed curved slopes: it adds the plate that the thick half rests on.
 - None of the examples was opened in Studio or built with real bricks; only the conversion, the checks and the renders were looked at.
