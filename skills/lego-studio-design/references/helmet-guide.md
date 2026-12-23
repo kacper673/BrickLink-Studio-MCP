@@ -13,7 +13,7 @@ Contents: [1 Quick start](#1-quick-start) · [2 Pick the archetype](#2-pick-the-
 [16 Sources](#16-sources-and-confidence)
 
 **Scope.** This project makes non-commercial fan MOCs, and known characters are a normal subject: the examples include Vision, Deadpool,
-Master Chief and Galactus. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
+Galactus and Paul Atreides. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
 instructions or artwork, add official logos, or present the result as an official product. The characters belong to their owners;
 selling models or instructions is a different matter that the user has to clear first.
 
@@ -36,11 +36,12 @@ Work through these steps in order. Do not skip step 2: most bad heads are bad be
 2. **Write the character sheet** (section 3): 5 to 8 features that make the character recognisable, with their
    position on the 0..10 grid, their depth and their colour. Get reference pictures from the front, the side and at 3/4.
 3. **Copy the nearest example** from `examples/` and rename it:
-   - `build_chief.py`: archetype A, studs showing, recessed visor, overhanging brow, tilted cheeks
    - `build_deadpool.py`: archetype B, smooth, eyes made with triangular tiles
    - `build_recipes.py`: round eyes, grille, ear discs, crest, hinged brow
    - `build_galactus.py`: tall helmet on a raised core, open face, crown, big angled horns
    - `build_vision.py`: archetype C, small head on shoulders
+
+   There is no finished example of archetype A (studs showing). Start from `Helmet(m, ..., recess=1)` and the visor and cheek recipes in section 7.
 4. **Shape only.** `sculpt()` one colour, `build()`, render. Compare the silhouette with the reference from the front and
    the side before adding any feature.
 5. **Depth.** Sink the eyes, visor and mouth; raise the brow, nose and cheeks.
@@ -309,9 +310,14 @@ Lid sloping down to the nose = angry; `corner("35787", 1, 1)` for the white part
 **Round eyes** (`build_recipes.py`): flat 2×2 well one or two plates deep in black, round tile 14769 in it. For smaller
 eyes use a 1×1 cell and the round tile 98138.
 
-**Visor under a brow** (`build_chief.py`): `recess=1`, visor rows on `h.face` at one height, `"tile"`, continued on `h.right` for
+**Visor under a brow**: `recess=1`, visor rows on `h.face` at one height, `"tile"`, continued on `h.right` for
 2 studs at a lower height so it wraps. Brow: row 6 of `h.front` at least as deep as the dome above, one plate proud in the middle.
 Leave 1 to 1.5 studs between brow edge and visor; the shadow does the work.
+```python
+h.front.set(-4, 4, 6, 7, 6).raise_(-1, 1, 6, 9, 1)                       # brow
+f.color(-4, 4, 3, 6, GOLD).set(-4, 4, 3, 6, 4).smooth(-4, 4, 3, 6, "tile")  # visor, f = h.face
+r.set(-10, -4, 3, 6, 0).set(-4, -2, 3, 6, 2).color(-4, -2, 3, 6, GOLD).smooth(-4, -2, 3, 6, "tile")  # r = h.right
+```
 
 **T-visor**: the same, plus a 2-wide column down the middle of `h.face` in black, one plate lower than the cheeks. Taper the top
 bar. 75328 was criticised for a vertical bar that is too wide and does not taper.
@@ -324,7 +330,7 @@ than one plate above its surroundings at the bridge: it becomes a post.
 **Mouth grille / vents** (`build_recipes.py`): flat strip, `"stud"`, dark colour behind, grille tiles 2412b. Vertical bars: 1-wide columns alternating two heights
 with `raise_`. Make the grille wide enough; a too narrow grille was the main complaint about 75349.
 
-**Cheeks** (`build_chief.py`): separate layer in front of a dark plate, so there is a shadow line between cheek and visor. Hinged: section 8.
+**Cheeks**: separate layer in front of a dark plate, so there is a shadow line between cheek and visor. Hinged: section 8.
 
 **Ears, discs, bolts** (`build_recipes.py`): `r.set(-2, 2, 3, 7, 5).smooth(-2, 2, 3, 7, "stud")`, then round plate 60474 and round tile 14769 inside
 `with m.mirrored():` so both sides are done.

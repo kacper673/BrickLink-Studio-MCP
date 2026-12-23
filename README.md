@@ -37,14 +37,19 @@ Click a picture for full size.
 <table>
   <tr>
     <td width="50%" align="center"><a href="docs/images/vision-bust.png"><img src="docs/images/vision-bust.png" alt="Vision bust built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Vision bust</b>, 300 parts<br><a href="skills/lego-studio-design/examples/build_vision.py">build_vision.py</a></td>
-    <td width="50%" align="center"><a href="docs/images/helmet-examples.png"><img src="docs/images/helmet-examples.png" alt="Two heads built by following the helmet guide: Master Chief (studded) and Deadpool (smooth)" width="100%"></a><br><b>Display heads</b>, studded and smooth<br><a href="skills/lego-studio-design/examples/build_chief.py">build_chief.py</a> · <a href="skills/lego-studio-design/examples/build_deadpool.py">build_deadpool.py</a></td>
+    <td width="50%" align="center"><a href="docs/images/helmet-examples.png"><img src="docs/images/helmet-examples.png" alt="Deadpool mask built by following the helmet guide: front and three-quarter views" width="100%"></a><br><b>Deadpool mask</b>, 434 parts<br><a href="skills/lego-studio-design/examples/build_deadpool.py">build_deadpool.py</a></td>
   </tr>
 </table>
 
 <p align="center">
-  <a href="docs/images/brickheadz-examples.png"><img src="docs/images/brickheadz-examples.png" alt="Figures built by following the BrickHeadz guide: Geralt, Master Chief, a fox cub, a wizard and a ghost" width="85%"></a>
+  <a href="docs/images/brickheadz-dune.png"><img src="docs/images/brickheadz-dune.png" alt="Paul Atreides, Chani and the Guild Navigator from Dune as BrickHeadz-style figures" width="85%"></a>
 </p>
-<p align="center"><i>BrickHeadz-style figures: people, armour, animals, hats and a floating ghost</i></p>
+<p align="center"><i>Dune in BrickHeadz style: Paul Atreides (141 parts), Chani (129) and the Guild Navigator in his tank (158) (<a href="skills/lego-studio-design/examples/build_brickheadz_dune.py">build_brickheadz_dune.py</a>)</i></p>
+
+<p align="center">
+  <a href="docs/images/brickheadz-examples.png"><img src="docs/images/brickheadz-examples.png" alt="Figures built by following the BrickHeadz guide: a fox cub, a wizard and a ghost" width="85%"></a>
+</p>
+<p align="center"><i>BrickHeadz-style figures: an animal, a robe with a hat and staff, and a floating ghost</i></p>
 
 ## Requirements
 
@@ -152,9 +157,8 @@ The tools that come with it:
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand, with mirroring and hinges
 - `scripts/check.py`: the connection and collision checks in one report, plus gaps under curved slopes and parts on a single stud
 - `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
-- `examples/`: `build_chief.py`, `build_deadpool.py`, `build_galactus.py`, `build_recipes.py`, the full bust `build_vision.py`, and the figures
-  `build_brickheadz_geralt.py`, `build_brickheadz_chief.py`, `build_brickheadz_galactus.py`,
-  `build_brickheadz_fox.py`, `build_brickheadz_recipes.py`
+- `examples/`: `build_deadpool.py`, `build_galactus.py`, `build_recipes.py`, the full bust `build_vision.py`, and the figures
+  `build_brickheadz_galactus.py`, `build_brickheadz_dune.py`, `build_brickheadz_fox.py`, `build_brickheadz_recipes.py`
 
 To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link
 the scripts find `server.py` in this repository by themselves:
@@ -197,7 +201,7 @@ The tests use a tiny generated part library, so Studio does not need to be insta
 
 ## License
 
-The code, the guides and the build scripts are under the [MIT license](LICENSE). It gives no rights to the LEGO, Marvel, Star Wars, Halo, The Witcher or
+The code, the guides and the build scripts are under the [MIT license](LICENSE). It gives no rights to the LEGO, Marvel, Star Wars, Dune or
 other characters, names and designs that the examples and guides refer to.
 
 The dome height maps in the [helmet guide](skills/lego-studio-design/references/helmet-guide.md) were derived from LDraw models licensed under

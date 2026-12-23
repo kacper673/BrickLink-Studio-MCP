@@ -32,9 +32,8 @@ models of 76 official sets. **Seen** facts were read from product photos of 194 
 2. **Look at the nearest official relatives** in the catalogue (section 15) and at pictures of the character from the front and the side.
 3. **Write the character sheet** (section 5): three things that make the character recognisable, and where each goes.
 4. **Copy the nearest example** from `examples/` and rename it:
-   - `build_brickheadz_geralt.py`: a person with hair, beard, jerkin, medallion, swords on the back
-   - `build_brickheadz_chief.py`: a helmet with a visor and no eyes, armour, shoes, backpack
    - `build_brickheadz_galactus.py`: an open face under a helmet much taller than the cube, horns on a double clip
+   - `build_brickheadz_dune.py`: people with curls, a headscarf, a cloak, coloured eyes; a creature with a swollen head in a tank
    - `build_brickheadz_fox.py`: `size=3`, an animal with snout, ears and tail
    - `build_brickheadz_recipes.py`: robe, beard over the chest, hat with a brim, staff; a figure floating on a clear column; several figures
 5. **Bare figure first**: skin, clothes, eyes. Render it. It should already look like a BrickHeadz.
@@ -77,7 +76,7 @@ Views are `azimuth,elevation`: `0` front, `90` side, `180` back. The figure abov
 
 If it is not clear, "head" means the helmet guide. The two never mix: this chassis is 4×4 studs and about 10 cm high, the helmet chassis 8×8
 and about 20 cm. `brickheadz.py` only borrows the height map class `Panel` from `helmet.py`; a helmet built with `helmet.py` is not
-changed by anything here. `build_chief.py` and `build_brickheadz_chief.py` show one character both ways.
+changed by anything here. `build_galactus.py` and `build_brickheadz_galactus.py` show one character both ways.
 
 ---
 
@@ -159,15 +158,15 @@ The official small heads reach the same rows with other parts: corner bricks 266
 
 ## 5. Read the character before building
 
-Fill this in first. Example, Geralt:
+Fill this in first. Example, Galactus (`build_brickheadz_galactus.py`):
 
 | Rank | What | Where | How |
 |---|---|---|---|
-| 1 | White hair, combed back | top, sides, back | dome, bulging sides, white corner cells at the forehead |
-| 2 | Yellow eyes | eyes | gold print 98138pz2 |
-| 3 | Two swords on the back | cape panel | clip tiles 15712 |
-| 4 | Grey beard | row 0 | colour, skin cells in the middle for the mouth |
-| 5 | Wolf medallion | chest, row 1 | round tile on a jumper |
+| 1 | Helmet far taller than the head | on the crown plate | a second course of side-stud bricks, clad 3 plates thick |
+| 2 | Chevron horns | sides | arms on a double clip, 30° above the horizontal |
+| 3 | Open face between cheek guards | rows 0 and 1 | skin colour, brow and sides one plate proud |
+| 4 | Large round gem | chest | 2×2 round tile 14769 |
+| 5 | Blue ear discs | sides, rows 1 and 2 | round 2×2 plate |
 
 - **Cover the eyes with a thumb: is it still the character?** If not, the hair or headgear is not strong enough yet.
 - **Exaggerate one thing.** Reviewers of Ahsoka (40539) call her montrals too large and say in the same breath that this is the style.
@@ -191,7 +190,7 @@ Ranges exclude the upper bound; `sym=True` repeats an edit on the other side.
 | Feature | Seen in | How |
 |---|---|---|
 | Normal eyes | almost all | `b.eyes()`; one plate proud of the face |
-| Other eye colour | Hedwig, Tails, Geralt | `b.eyes(part="98138pz2")` gold; plain 98138 in any colour for robots and masks |
+| Other eye colour | Hedwig, Tails | `b.eyes(part="98138pz2")` gold; `b.eyes(1, "98138pz4")` a blue ring round a black pupil (Paul and Chani; check that the colour exists); plain 98138 in any colour for robots and masks |
 | Big cartoon eyes | WALL-E, SpongeBob, Wile E. Coyote | 2×2 round tile 14769pz0 / pz1 on a 2×2 field of studs |
 | Mask over the eyes | Captain America, Batgirl, Robin | `b.eyes(holder=mask colour)` colours the whole eye row, `f.color` the rows above |
 | White eyes | Batman, Spider-Man | plain white 98138, `b.eyes(color=15, part="98138")` |
@@ -222,11 +221,11 @@ organic and still square. Three decisions: **hair line**, **outline**, **texture
 | Flat, short | Finn, Buzz, all small children | `style="flat"`: the studs of the crown plate stay; studs read as texture |
 | Smooth dome | Vader, Obi-Wan, Arwen, Wonder Woman | default: two rows of 15068 that meet in the middle, or one 6081 / 88930 / four 93273 |
 | Parting, quiff | Superman, Han Solo | dome on one side, one plate more on the other; `t.raise_(...)` |
-| Combed back | Geralt, Harry | sides as a bulge: heights 2, 3, 3, 2 from bottom to top with `smooth()` |
+| Combed back | Harry | sides as a bulge: heights 2, 3, 3, 2 from bottom to top with `smooth()` |
 | Fringe | Hermione, Wednesday, Ron, Luke | row 3 (and 2) of `f` in the hair colour one plate higher, curved slopes low end down; leave a gap over one eye |
 | Zigzag fringe | Harry, Mirabel, Shimao | quarter tiles 25269 and half rounds 24246 along the lower edge of row 3 |
 | Long, open | Ariel, Wonder Woman, Tonks | `r` and `b.back` 3 to 5 plates; let the lowest pieces hang below row 0 behind the arms (cells z ≥ 0); 11477 in changing directions |
-| Curls | Bellatrix, Mirabel, Merida, Hagrid | `"stud"` finish, plates in broken steps; round plates 6141, half rounds 24246 or 1×2 rounds on the sides |
+| Curls | Bellatrix, Mirabel, Merida, Hagrid | `"stud"` finish, plates in broken steps; round plates 6141, half rounds 24246 or 1×2 rounds on the sides; top wider than the cube (`build_brickheadz_dune.py`) |
 | Strands | Kylo, Aquaman | 1-wide vertical columns that alternate by one plate |
 | Bun, pigtail, ponytail | Leia, Black Widow, Belle | a separate block of 2×2 plates and curves on studs of `r` or `b.back` |
 | Hair over the ear | Obi-Wan, Frodo, Arwen | the ear itself is a 1×2 tile or a 1×3 tile on the skin-coloured front column of the side, one plate proud |
@@ -264,7 +263,7 @@ Rules:
 | Flat cap, crown, tiara | Donald, Aragorn, Lady Liberty | plate or band around rows 3 and the crown; the peak from curved slopes that point forward |
 | Hat with a brim | Gandalf, Elphaba, Woody, Luffy, Master Wu | **one big plate on the crown**: 11213 6×6 round, 3958 square; then 4×4 band, then 2×2 round bricks, cone 3942c |
 | Top hat, party hat | Snowman, Scrooge, clown | 4×4 round plate 60474, 2×2 round bricks or a cone |
-| Helmet | Mandalorian, Cody, Stormtrooper, Chief | the cube in the helmet colour; visor rows 1 and 2 dark and lowest; brow row 3 two plates proud and running on over the first two cells of the sides; jaw row 0 one plate proud |
+| Helmet | Mandalorian, Cody, Stormtrooper | the cube in the helmet colour; visor rows 1 and 2 dark and lowest; brow row 3 two plates proud and running on over the first two cells of the sides; jaw row 0 one plate proud |
 | Flared helmet | Vader | sides 3 to 4 plates with curved slopes low end down and out, a dome with a ridge |
 | Cowl, bat ears | Batman, Batgirl | ears in the back corners of the top or in the top rows of the sides, continuing the side of the head |
 | Cat, dog, fox ears | Tabby, Fox | two corner cells of the top raised by 2 plates, slope 54200 or 85984 on them |
@@ -493,7 +492,7 @@ attached and what changes in the body. Do not commit the PDFs or copy a set part
   size 4 agree plate for plate, the levels of size 3 as well. This project's own solutions are the pinwheels inside the size 3 head, `robe()`, `peg()` and the upright hand.
 - **From the part library**: stud positions, clip axes, print numbers.
 - **Weaker**: designers' and reviewers' statements were read as search excerpts, not in full articles. The "how" columns in sections 6 to 9 describe what the photos show; only what the
-  four examples use has been test-built here. Catalogue rows for 2026 and 2027 come from the database and one photo each.
+  example builds of this project used has been test-built here. Catalogue rows for 2026 and 2027 come from the database and one photo each.
 - Nothing here has been built with real bricks by the authors of this guide.
 
 Design and anatomy:

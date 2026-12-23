@@ -14,7 +14,7 @@ description: Design LEGO models (MOCs, helmets, masks, character heads and busts
 > This file is the background: coordinates, placement, part geometry, process.
 
 **Scope.** This project makes non-commercial fan MOCs, and known characters are a normal subject: the examples include Vision, Deadpool,
-Master Chief and Galactus. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
+Galactus and Paul Atreides. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
 instructions or artwork, add official logos, or present the result as an official product. The characters belong to their owners;
 selling models or instructions is a different matter that the user has to clear first.
 
@@ -53,13 +53,11 @@ Files in this skill (paths relative to this folder):
 | `scripts/lego.py` | Placement library: `Model`, `Frame` (`put`, `joint`, `tilt`), `corner`, `mirrored()`, `world()` |
 | `scripts/check.py` | Connections and collisions in one report, plus open slope steps and parts on one stud |
 | `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
-| `examples/build_chief.py` | Studded helmet: recessed visor, overhanging brow, hinged cheeks |
 | `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
 | `examples/build_galactus.py` | Tall helmet with an open face, a crown and large horns locked at an angle |
 | `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
-| `examples/build_brickheadz_geralt.py` | BrickHeadz: a person with hair, beard and swords |
-| `examples/build_brickheadz_chief.py` | BrickHeadz: a helmet with a visor, armour (compare `build_chief.py`) |
 | `examples/build_brickheadz_galactus.py` | BrickHeadz: a helmet with a second storey, chevron horns on clips (compare `build_galactus.py`) |
+| `examples/build_brickheadz_dune.py` | BrickHeadz: two people told apart by hair (curls, headscarf), cloak and scarf; a creature floating in a tank |
 | `examples/build_brickheadz_fox.py` | BrickHeadz, small size: an animal with snout, ears and tail |
 | `examples/build_brickheadz_recipes.py` | BrickHeadz: robe, hat, staff; a floating ghost; two figures in one model |
 | `scripts/find_server.py` | Locates and imports the MCP server; used by the other scripts |
