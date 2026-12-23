@@ -16,6 +16,11 @@ character's look. Do not copy an official set part for part, reproduce instructi
 present the result as an official product. The characters belong to their owners; selling models or instructions is a different matter that
 the user has to clear first.
 
+**Faithful to the original.** Build the character the user named and nothing else: no invented characters, no variants of your own, no details the
+original does not have. Take shape, colours and every detail from reference pictures of that character. What does not fit the scale is simplified or
+left out, never replaced by an idea of your own; tell the user what is missing. If you cannot make the requested character, say so and stop: do not
+build something else instead.
+
 Four kinds of statement appear here. **Counted** facts come from the parts lists of 196 official sets. **Measured** facts were read from LDraw
 models of 76 official sets. **Seen** facts were read from product photos of 194 sets. **House rules** come from the example builds in this repo. Section 16 says how sure each group is.
 

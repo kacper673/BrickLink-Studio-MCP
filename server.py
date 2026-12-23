@@ -65,7 +65,9 @@ mcp = MCPServer(
         "Every edit is kept as a version: use undo to take one back and compare_models to see what changed, "
         "also after the user has edited the model in Studio. "
         "Before designing a helmet, mask, head or bust, or any sculpted display model, read get_design_guide. "
-        "For a BrickHeadz-style figure read get_design_guide(topic='brickheadz') instead."
+        "For a BrickHeadz-style figure read get_design_guide(topic='brickheadz') instead. "
+        "Models of characters must be faithful to the original the user named: take every detail from references, "
+        "never invent characters or details, and never build something else instead of what was asked."
     ),
 )
 
