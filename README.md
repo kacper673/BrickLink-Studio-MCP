@@ -8,10 +8,11 @@ files directly and uses the part and colour tables and the LDraw geometry librar
 > Unofficial project. Not affiliated with or endorsed by the LEGO Group or BrickLink. LEGO® is a trademark of the LEGO Group.
 > The example models are non-commercial fan works; the characters and their names belong to their respective owners.
 
-![Vision bust built by script: front, three-quarter, side and back views](docs/images/vision-bust.png)
+![Galactus in his classic helmet, built by script: front, three-quarter, side and back views](docs/images/galactus.png)
 
-*A Vision bust designed entirely by an agent with this server and the [`lego-studio-design`](skills/lego-studio-design/SKILL.md) skill,
-rendered with the outline renderer that `render_model` now uses.*
+*Galactus, 596 parts, designed entirely by an agent with this server and the [`lego-studio-design`](skills/lego-studio-design/SKILL.md) skill
+([`build_galactus.py`](skills/lego-studio-design/examples/build_galactus.py)): a three-tier crown and two horns locked at an exact 3-4-5 angle.
+Rendered with the outline renderer that `render_model` uses.*
 
 ## Requirements
 
@@ -103,14 +104,14 @@ Rebrickable's colour ids, which differ from LDraw's, for importing there.
 how official LEGO busts are built (studs-out core, curved cladding), SNOT coordinate rules, a verified part-geometry table,
 and sculpting and process lessons.
 
+![Vision bust built by script: front, three-quarter, side and back views](docs/images/vision-bust.png)
+
+*The Vision bust, 300 parts ([`build_vision.py`](skills/lego-studio-design/examples/build_vision.py)).*
+
 For helmets, masks and heads there is a separate [helmet guide](skills/lego-studio-design/references/helmet-guide.md), based on the
 Star Wars Helmet Collection and the Marvel / DC masks: chassis, height maps, feature recipes, colour, checks and a set catalogue.
 Ask an agent to "build the head of X" and it has a workflow to follow. An MCP client without the skill can read it with the
 `get_design_guide` tool.
-
-![Galactus in his classic helmet, built by script: front, three-quarter, side and back views](docs/images/galactus.png)
-
-*Galactus, 551 parts ([`build_galactus.py`](skills/lego-studio-design/examples/build_galactus.py)): a three-tier crown and two horns locked at an exact 3-4-5 angle.*
 
 ![Two heads built by following the helmet guide: Master Chief (studded) and Deadpool (smooth)](docs/images/helmet-examples.png)
 
