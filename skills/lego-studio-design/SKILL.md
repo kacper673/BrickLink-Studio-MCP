@@ -53,7 +53,8 @@ Files in this skill (paths relative to this folder):
 | `scripts/lego.py` | Placement library: `Model`, `Frame` (`put`, `joint`, `tilt`), `corner`, `mirrored()`, `world()` |
 | `scripts/check.py` | Connections and collisions in one report, plus open slope steps and parts on one stud |
 | `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
-| `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
+| `examples/build_deadpool.py` | Smooth cloth mask: vaulted sides, a seam down the middle, oval eye patches of rounded and wedge tiles |
+| `examples/build_wolverine.py` | Cowl over an open face: slanted brow line, pointed nose, studded beard, large fins on hinges |
 | `examples/build_galactus.py` | Tall helmet with an open face, a crown and large horns locked at an angle |
 | `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
 | `examples/build_brickheadz_galactus.py` | BrickHeadz: a helmet with a second storey, chevron horns on clips (compare `build_galactus.py`) |

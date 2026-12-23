@@ -60,6 +60,32 @@ class SkillTest(unittest.TestCase):
             images.append(out.read_bytes())
         self.assertEqual(*images)
 
+    def test_helmet_panels(self):
+        """Height maps, seams and the choice of plates need no real part geometry."""
+        code = """
+import random, sys
+sys.path.insert(0, sys.argv[1])
+import helmet
+cells = {(u, v) for u in range(-4, 4) for v in range(0, 4)}
+def panel():
+    return helmet.Panel("front", None, (-4, 4), (0, 4), None, {"studs": cells, "cover": cells}, 14)
+p = panel().vault((2, 3, 4, 5), (0, 0, 1, 9), 0)
+assert p.H[0].tolist() == [1, 1, 2, 2, 2, 2, 1, 1] and p.height(-3, 3) == p.height(2, 3) == 4
+p = panel().set(-4, 4, 0, 4, 2).smooth()
+helmet.seat_bounds = lambda part: ((0, 0, 0), (40, 8, 20))         # every tile is longest along x
+sizes = {q: d for d, q in helmet.TILES.items()}
+crossing = lambda: [c for c in p._caps(p.H - 1) if c[2] < 0 < c[2] + sizes[c[0]][c[5] == "-v"]]
+assert crossing()
+p.seam(0)
+assert not crossing()
+p = panel().set(-4, 4, 0, 4, 1)
+used = lambda rare: {c[0] for c in p._try(p.H, random.Random(1), 71, rare)[2]}
+big = used({})
+assert not big & used({14: big}) and used({4: big}) == big
+"""
+        r = subprocess.run([sys.executable, "-c", code, str(SKILL / "scripts")], capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_brickheadz_module(self):
         """What works without real part geometry: the pure helpers and the checks of the arguments."""
         code = """

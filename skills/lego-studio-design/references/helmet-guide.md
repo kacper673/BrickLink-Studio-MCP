@@ -36,7 +36,8 @@ Work through these steps in order. Do not skip step 2: most bad heads are bad be
 2. **Write the character sheet** (section 3): 5 to 8 features that make the character recognisable, with their
    position on the 0..10 grid, their depth and their colour. Get reference pictures from the front, the side and at 3/4.
 3. **Copy the nearest example** from `examples/` and rename it:
-   - `build_deadpool.py`: archetype B, smooth, eyes made with triangular tiles
+   - `build_deadpool.py`: archetype B, smooth, oval eye patches, a sewn seam
+   - `build_wolverine.py`: cowl over an open lower face, slanted brow line, beard, big fins on hinges
    - `build_recipes.py`: round eyes, grille, ear discs, crest, hinged brow
    - `build_galactus.py`: tall helmet on a raised core, open face, crown, big angled horns
    - `build_vision.py`: archetype C, small head on shoulders
@@ -118,10 +119,11 @@ Fill this in before writing code. Example, Deadpool:
 
 | Feature | Cells | Depth | Colour | How |
 |---|---|---|---|---|
-| Head | everything | ellipsoid 5.9 / 8.3 / 6.6, jaw narrows | red | `sculpt` with a taper |
-| Eye patches | front u 1..4, v 3..7, runs to the side | 1 plate lower | black | `color`, `set` |
-| Eyes | front u 1..3, v 4..6 | on the sunk plate | white | 35787 triangular tile |
-| Nose bridge | front u −1..1 | natural height, 2 plates over the eyes | red | leave it alone |
+| Head | everything | 5 to 8 plates, jaw narrows | red | `vault` on every side |
+| Eye patches | front u 1..4, v 2..9 (half the face), runs round to the side | 1 plate lower | black | flat tiles, rounded corners |
+| Eyes | front u 1..4, v 4..6, low at the nose | flush with the patch | white | wedge tiles 5092 |
+| Nose bridge | front u −1..1 | 1 plate over the patches, 2 at the nose | red | leave it alone |
+| Seam | u = 0, nose to neck | none | red | `seam(0)` |
 
 Rules for choosing features:
 
@@ -296,7 +298,20 @@ To keep a hand-placed part flat on the surface, make its cells `"stud"` and give
 Recipes that name a file are built there and pass `check()`; the others are described from official sets or follow from the same
 rules and have not been test-built here. `f = h.front`, `r = h.right`, `t = h.top`.
 
-**Sunken angry eyes** (`build_deadpool.py`). Two triangular tiles make one 2×2 square with a diagonal lid line.
+**Slanted lines and angry eyes** (`build_deadpool.py`, `build_wolverine.py`). Wedge tiles 5091 / 5092 (1×2, one corner cut at 45°) in rows that
+shift one stud each make a clean diagonal of any length: a white eye that rises from the nose, or the edge of a mask across the forehead. Make the
+cells underneath `"stud"` at one height, in the colour that should show in the cut corner. On the +x side of the face:
+
+| Cut corner | u−, v+ (inner top) | u+, v− (outer bottom) | u+, v+ | u−, v− |
+|---|---|---|---|---|
+| lying | 5092 `"-u"` | 5092 `"+u"` | 5091 `"+u"` | 5091 `"-u"` |
+| upright | 5091 `"+v"` | 5091 `"-v"` | 5092 `"+v"` | 5092 `"-v"` |
+
+**Oval patches** (`build_deadpool.py`): a flat field of black tiles with quarter-round tiles 25269 in the corners, the plate below them in skin
+colour. At the outer edge let the side panel go on in black on a 2-3-4 staircase, so that curved slopes carry the patch round the corner. A flat
+black block there looks like goggles.
+
+**Sunken angry eyes, one big triangle.** Two triangular tiles make one 2×2 square with a diagonal lid line.
 
 ```python
 f.color(1, 4, 3, 7, BLACK, sym=True).set(1, 3, 4, 6, 4, sym=True)
@@ -340,6 +355,17 @@ with slopes 3040b / 50950 at the ends.
 
 **Horns and bat ears**: build them into the side panel, not on top of the roof, so that their outer face continues the side of the head.
 76182 does it with long wedges. Start from a 2×2 flat area at rows 9–11 of `h.right`.
+
+**Clean crown for a smooth skull** (`build_deadpool.py`): a sculpted dome puts curved slopes in all directions and looks patchy. Set `h.top` by
+hand as a vault instead: one plate per stud from the brow up and down again to the neck, the outer columns 1 and 3 plates lower.
+`panel.vault(rows, drops, v0)` does it for any side; giving front, back and sides the same treatment makes the whole head calm.
+
+**Sewn seam** (`build_deadpool.py`): `panel.seam(0)` keeps every curved slope and tile from crossing the middle, which leaves one straight line from
+the nose over the crown to the neck.
+
+**Large fins** (`build_wolverine.py`): a flat blade of wedge plates (54384, 78443, 41769) in two layers whose joints overlap, tiles outside, inverted tiles
+11203 inside, on two brick hinges 3937 + 6134 in one line, swung out 25°. Lower the panel in front of the hinge to 3 plates, or the blade's front edge
+runs into it. The frame that `joint()` returns there is a mirror image of the panels', so take the opposite part of each wedge pair.
 
 **Large angled horns** (`build_galactus.py`): build the horn flat on its own grid and turn the whole piece by 36.87° (3-4-5 triangle) on a
 turntable 3680 + 3679. A second stud 3.5 studs along and half a stud across lands on the head's grid again, 2.5 studs right and 2.5 up,
@@ -402,7 +428,8 @@ Rules:
 - White eyes on black read from across a room. Eyes that are too dark were a complaint about 76165.
 - Colour changes need whole cells: `h.paint()` with a condition on `y` and `z` gives bands that agree on all sides.
 - Check that the colour exists for the parts you use before promising a buyable model. Studio shows this in its palette; this
-  toolset does not check it.
+  toolset does not check it. Pass the plates that do not exist to `h.build(rare={colour: {parts}})` and the tiler works without them. Common traps:
+  22885 in dark grey 72 (use 71 for the core), 41539 and 11212 in yellow, nearly all large plates in light nougat 78.
 
 Codes: black 0, blue 1, red 4, white 15, yellow 14, light grey 71, dark grey 72, tan 19, dark tan 28, dark red 320, dark blue 272,
 dark green 288, olive green 330, sand green 378, sand blue 379, pearl gold 297, flat silver 179. Use `list_colors` for others.

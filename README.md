@@ -36,8 +36,11 @@ Click a picture for full size.
 
 <table>
   <tr>
-    <td width="50%" align="center"><a href="docs/images/vision-bust.png"><img src="docs/images/vision-bust.png" alt="Vision bust built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Vision bust</b>, 300 parts<br><a href="skills/lego-studio-design/examples/build_vision.py">build_vision.py</a></td>
-    <td width="50%" align="center"><a href="docs/images/deadpool-mask.png"><img src="docs/images/deadpool-mask.png" alt="Deadpool mask built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Deadpool mask</b>, 434 parts<br><a href="skills/lego-studio-design/examples/build_deadpool.py">build_deadpool.py</a></td>
+    <td width="50%" align="center"><a href="docs/images/deadpool-mask.png"><img src="docs/images/deadpool-mask.png" alt="Deadpool mask built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Deadpool mask</b>, 484 parts<br><a href="skills/lego-studio-design/examples/build_deadpool.py">build_deadpool.py</a></td>
+    <td width="50%" align="center"><a href="docs/images/wolverine-mask.png"><img src="docs/images/wolverine-mask.png" alt="Wolverine mask built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Wolverine mask</b>, 560 parts<br><a href="skills/lego-studio-design/examples/build_wolverine.py">build_wolverine.py</a></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><a href="docs/images/vision-bust.png"><img src="docs/images/vision-bust.png" alt="Vision bust built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Vision bust</b>, 300 parts<br><a href="skills/lego-studio-design/examples/build_vision.py">build_vision.py</a></td>
   </tr>
 </table>
 
@@ -152,7 +155,7 @@ The tools that come with it:
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand, with mirroring and hinges
 - `scripts/check.py`: the connection and collision checks in one report, plus gaps under curved slopes and parts on a single stud
 - `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
-- `examples/`: `build_deadpool.py`, `build_galactus.py`, `build_recipes.py`, the full bust `build_vision.py`, and the figures
+- `examples/`: `build_deadpool.py`, `build_wolverine.py`, `build_galactus.py`, `build_recipes.py`, the full bust `build_vision.py`, and the figures
   `build_brickheadz_galactus.py`, `build_brickheadz_dune.py`, `build_brickheadz_fox.py`, `build_brickheadz_recipes.py`
 
 To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link

@@ -68,6 +68,7 @@ class Panel:
         self.H = np.zeros(n, dtype=int)
         self.C = np.full(n, color, dtype=int)
         self.S = np.zeros(n, dtype=int)  # top finish: 0 studs, 1 tiles, 2 curved slopes and tiles
+        self.seams = set()  # columns whose left edge no curved slope or tile of the "curve" finish may cross
 
     def _box(self, u0, u1, v0, v1):
         return (slice(max(v0 - self.v0, 0), max(v1 - self.v0, 0)), slice(max(u0 - self.u0, 0), max(u1 - self.u0, 0)))
@@ -106,6 +107,21 @@ class Panel:
             self.S[b] = ("stud", "tile", "curve").index(style)
         return self
 
+    def vault(self, rows, drops, v0):
+        """Heights by hand for a panel that curves up and down only, so that all curved slopes lie in one direction.
+
+        rows: heights in the middle from row v0 upwards; drops: plates less for each column outwards from u = 0.
+        """
+        for i, top in enumerate(rows):
+            for u, drop in enumerate(drops):
+                self.set(u, u + 1, v0 + i, v0 + i + 1, max(top - drop, 1), sym=True)
+        return self
+
+    def seam(self, *us):
+        """A straight joint in the "curve" finish along the left edge of these columns: the sewn seam of a cloth mask."""
+        self.seams |= set(us)
+        return self
+
     def height(self, u, v):
         return int(self.H[v - self.v0, u - self.u0])
 
@@ -137,7 +153,7 @@ class Panel:
                 m[v - self.v0, u - self.u0] = True
         return m
 
-    def _try(self, H, rng, hidden):
+    def _try(self, H, rng, hidden, rare):
         nv, nu = H.shape
         parent = {-1: -1}
 
@@ -193,6 +209,8 @@ class Panel:
                                     label = labels[low]
                                 if rest & ~colors[label] or (label % 2 == 0) != tile:
                                     continue
+                            if part in rare.get((label - 1) // 2 if label else hidden, ()):
+                                continue
                             g, hold, grip = w & held, set(), 0
                             while g:
                                 hold.add(ids[(g & -g).bit_length() - 1])
@@ -253,6 +271,12 @@ class Panel:
                             cand.append((0.1 * a * b, part, "-v" if (du >= dv) == (long_x[0] >= long_x[2]) else "-u",
                                          B[i, j], cells))
 
+        if self.seams:
+            def crosses(cells):
+                us = [c[1] + self.u0 for c in cells]
+                return any(min(us) < s <= max(us) for s in self.seams)
+            cand = [c for c in cand if not crosses(c[4])]
+
         def mirrored_order(c):  # equal pieces outside in, so both halves come out alike
             return -c[0], -abs(sum(x[1] for x in c[4]) / len(c[4]) + 0.5 + self.u0)
         out = []
@@ -264,10 +288,11 @@ class Panel:
                             min(c[0] for c in cells) + self.v0, int(w), face))
         return out
 
-    def build(self, hidden=71, tries=24, seed=1):
+    def build(self, hidden=71, tries=24, seed=1, rare=None):
         """Tile every layer with plates; keeps the best-bonded of `tries` random attempts.
 
         Overhanging cells that nothing can hold (usually a lone cell in its own colour) are removed.
+        rare: {colour: parts} that do not exist in that colour and must not be used, e.g. {14: {"41539"}}.
         """
         if not self.H.max():
             return 0
@@ -279,7 +304,7 @@ class Panel:
         for attempt in range(40):
             stack = np.where(self.S == 2, np.maximum(self.H - 1, 0), self.H)
             rng = random.Random(seed + attempt)
-            best = min((self._try(stack, rng, hidden) for _ in range(tries)), key=lambda r: r[0])
+            best = min((self._try(stack, rng, hidden, rare or {}) for _ in range(tries)), key=lambda r: r[0])
             if not best[1]:
                 break
             if attempt < 3:
