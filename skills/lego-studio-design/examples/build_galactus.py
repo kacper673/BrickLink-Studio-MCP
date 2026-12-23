@@ -9,9 +9,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 from helmet import *  # noqa: E402,F403
+import lego  # noqa: E402
 from lego import server  # noqa: E402
 
-HELM, BLUE, SKIN, BLACK, WHITE, DBG, LIPS = 26, 1, 78, 0, 15, 72, 92
+HELM, BLUE, SKIN, BLACK, WHITE, DBG, LIPS, LBG = 26, 1, 78, 0, 15, 72, 92, 71
 
 m = Model("Galactus Head")
 h = Helmet(m, skin=HELM, core=DBG, plate=BLUE, extra=2)
@@ -72,20 +73,20 @@ def horn():
     e = r.frame
     e.put("60474", BLUE, -2, 2, 5)
     e.put("4032b", BLUE, -1, 3, 6)                                # lifts the mount clear of the disc's studs
-    e.put("22885", DBG, -1, 3, 7, "-u")
-    e.put("22885", DBG, 0, 3, 7, "+u")
+    e.put("22885", BLACK, -1, 3, 7, "-u")
+    e.put("22885", BLACK, 0, 3, 7, "+u")
     e.put("14769", BLUE, -1, 3, 12)
     x, up, front = np.array([1.0, 0, 0]), np.array([0, -1.0, 0]), np.array([0, 0, -1.0])
     a = Frame(m, P(7.8 * 20, FLOOR + 80, -20), x, up, front)      # (0, 0) = middle of the four side studs
-    Frame(m, P(7.8 * 20, FLOOR + 80, 20), x, up, -front).put("3068b", DBG, -1, -1, 0)
-    a.put("2420", DBG, -1, -1, 0, corner("2420", 1, 1))
-    a.put("2450", DBG, 0, 0, 0, corner("2450", -1, 1))
-    a.put("3680", DBG, -1, -1, 1)
+    Frame(m, P(7.8 * 20, FLOOR + 80, 20), x, up, -front).put("3068b", BLACK, -1, -1, 0)
+    a.put("2420", BLACK, -1, -1, 0, corner("2420", 1, 1))
+    a.put("2450", BLACK, 0, 0, 0, corner("2450", -1, 1))
+    a.put("3680", BLACK, -1, -1, 1)
     for w in (1, 2):
-        a.put("6141", DBG, 2, 2, w)
+        a.put("6141", BLACK, 2, 2, w)
     c = Frame(m, a.O + front * 24, 0.8 * x + 0.6 * up, -0.6 * x + 0.8 * up, front)
     # lower arm: u -1..8, v -1..1; upper arm: u 6..8, v -1..15 with a slanted tip
-    c.put("3679", HELM, -0.875, -0.875, -1)
+    c.put("3679", LBG, -0.875, -0.875, -1)
     c.put("3034", HELM, -1, -1, 0)
     c.put("3023", HELM, 7, -1, 0, "-u")
     c.put("3034", HELM, 6, 1, 0, "-u")
@@ -103,7 +104,46 @@ def horn():
     c.put("5092", HELM, 6, 10, 2, "+v")
     c.put("63864", HELM, 7, 10, 2, "-u")
     c.put("3069b", HELM, 7, 13, 2, "-u")
+    # back: inverted tiles, smooth below, wherever the turntable and the locking stud leave room
+    for u, v in ((4, -1), (6, -1), (6, 1), (6, 3), (6, 5), (6, 7), (6, 9)):
+        c.put("11203", HELM, u, v, -1)
     return c
+
+
+# Plates and tiles that no set has in magenta -> smaller ones that do exist: (part, column, row) in studs, long side first
+SPLIT = {
+    "41539": (8, 8, [("3035", 0, 0, 8, 4), ("3035", 0, 4, 8, 4)]),
+    "69729": (6, 2, [("87079", 0, 0, 4, 2), ("3068b", 4, 0, 2, 2)]),
+    "11212": (3, 3, [("3021", 0, 0, 3, 2), ("3623", 0, 2, 3, 1)]),
+    "78329": (5, 1, [("3710", 0, 0, 4, 1), ("3024", 4, 0, 1, 1)]),
+}
+
+
+def split_rare(color):
+    """Replace parts of SPLIT in that colour; layers of 8x8 plates get their seams crosswise."""
+    out = []
+    for it in m.items:
+        if it == "STEP" or it[0] != color or it[3] not in SPLIT:
+            out.append(it)
+            continue
+        c, pos, M, part = it
+        lo, hi = lego.body_bounds(part)
+        size = np.round((hi - lo) / 20)
+        a, b = (0, 2) if size[0] >= size[2] else (2, 0)       # long and short axis of the old part
+        if part == "41539":
+            key = round(float(pos @ M[:, 1]) / 8)
+            if key % 2:
+                a, b = b, a
+        for new, i, j, du, dv in SPLIT[part][2]:
+            nlo, nhi = lego.body_bounds(new)
+            nsize = np.round((nhi - nlo) / 20)
+            N = np.eye(3)
+            if (nsize[0] >= nsize[2]) != (a == 0) and du != dv:
+                N = np.array([[0.0, 0, 1], [0, 1, 0], [-1, 0, 0]])
+            centre = np.zeros(3)
+            centre[a], centre[b] = lo[a] + (i + du / 2) * 20, lo[b] + (j + dv / 2) * 20
+            out.append((c, pos + M @ (centre - N @ ((nlo + nhi) / 2) * [1, 0, 1]), M @ N, new))
+    m.items[:] = out
 
 
 if __name__ == "__main__":
@@ -118,6 +158,7 @@ if __name__ == "__main__":
     t.frame.put("30367c", HELM, -1, -7, 6)
     with m.mirrored():
         horn()
+    split_rare(HELM)
     out = HERE / "Galactus_Head.ldr"
     m.write(out)
     report(check(m))
