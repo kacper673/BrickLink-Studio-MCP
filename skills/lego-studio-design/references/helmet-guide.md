@@ -17,6 +17,11 @@ Master Chief and Galactus. Design the model yourself from the character's look. 
 instructions or artwork, add official logos, or present the result as an official product. The characters belong to their owners;
 selling models or instructions is a different matter that the user has to clear first.
 
+**Faithful to the original.** Build the character the user named and nothing else: no invented characters, no variants of your own, no details the
+original does not have. Take shape, colours and every detail from reference pictures of that character. What does not fit the scale is simplified or
+left out, never replaced by an idea of your own; tell the user what is missing. If you cannot make the requested character, say so and stop: do not
+build something else instead.
+
 Three kinds of statement appear here. **Measured** facts come from full LDraw models of sets 75274, 75276 and 75277, from
 part inventories, or from the part library. **Read** facts come from official instructions, designer interviews and reviews.
 **House rules** come from the example builds in this repo. Section 16 says which is which where it matters.

@@ -64,7 +64,10 @@ mcp = MCPServer(
         "and adding parts to an earlier step shift them, so re-list before further id-based edits. "
         "Every edit is kept as a version: use undo to take one back and compare_models to see what changed, "
         "also after the user has edited the model in Studio. "
-        "Before designing a helmet, mask, head or bust, or any sculpted display model, read get_design_guide."
+        "Before designing a helmet, mask, head or bust, or any sculpted display model, read get_design_guide. "
+        "For a BrickHeadz-style figure read get_design_guide(topic='brickheadz') instead. "
+        "Models of characters must be faithful to the original the user named: take every detail from references, "
+        "never invent characters or details, and never build something else instead of what was asked."
     ),
 )
 
@@ -1585,10 +1588,12 @@ def get_design_guide(topic: str = "helmets", section: int = 0) -> str:
     """How to design LEGO display models the way official sets are built. Read this before building.
 
     topic   - "helmets": helmets, masks, cowls, heads and small busts of any character
+              "brickheadz": small blocky BrickHeadz-style figures with a cube for a head, alone or in groups
               "general": scripted building, SNOT coordinates, part geometry, sculpting lessons
     section - 0 for the whole guide, or the number of one section
     """
-    files = {"helmets": "references/helmet-guide.md", "general": "SKILL.md"}
+    files = {"helmets": "references/helmet-guide.md", "brickheadz": "references/brickheadz-guide.md",
+             "general": "SKILL.md"}
     if topic not in files:
         raise ValueError(f"Unknown topic {topic!r}; use one of {sorted(files)}")
     text = (SKILL_DIR / files[topic]).read_text(encoding="utf-8").replace("<skill>", SKILL_DIR.as_posix())

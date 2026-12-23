@@ -123,6 +123,11 @@ class ServerTest(unittest.TestCase):
     # ---- mcp SDK ----------------------------------------------------------
     def test_design_guide_serves_whole_files_and_single_sections(self):
         self.assertIn("## 4. The chassis", server.get_design_guide())
+        self.assertIn("8x8", server.get_design_guide("helmets", 4))
+        figures = server.get_design_guide("brickheadz")
+        self.assertIn("## 4. The chassis", figures)
+        self.assertNotIn("<skill>", figures)
+        self.assertEqual(server.get_design_guide("brickheadz", 16).count("\n## "), 1)
         section = server.get_design_guide("general", 4)
         self.assertEqual(section.count("\n## "), 1)
         self.assertNotIn("<skill>", section)

@@ -69,7 +69,7 @@ Claude Desktop (`claude_desktop_config.json`):
 | `render_model` | Render a PNG with part outlines, from one or several angles at once |
 | `check_collisions` | Find parts that run into each other, tested on their real shapes in any orientation |
 | `check_connections` | Find parts that no stud holds, and studs that run into a wall |
-| `get_design_guide` | How official-style helmets, masks, heads and other display models are designed |
+| `get_design_guide` | How official-style helmets, masks, heads, BrickHeadz figures and other display models are designed |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
 | `place_parts` | Put parts onto the studs of other parts; the server computes positions and says what holds them |
 | `copy_parts`, `mirror_parts` | Repeat parts in a row or circle / add their mirror image, swapping left and right parts |
@@ -110,13 +110,21 @@ Ask an agent to "build the head of X" and it has a workflow to follow. An MCP cl
 
 ![Two heads built by following the helmet guide: Master Chief (studded) and Deadpool (smooth)](docs/images/helmet-examples.png)
 
+For small blocky figures in the style of LEGO BrickHeadz there is a [BrickHeadz guide](skills/lego-studio-design/references/brickheadz-guide.md),
+based on the parts lists and photos of about 200 sets: the standard chassis in two sizes, faces, hair, hats and helmets, animals, groups, checks and a
+set catalogue. Ask an agent to "make a BrickHeadz of X", or call `get_design_guide` with `topic="brickheadz"`. It works next to the helmet guide and changes nothing in it.
+
+![Figures built by following the BrickHeadz guide: Geralt, Master Chief, a fox cub, a wizard and a ghost](docs/images/brickheadz-examples.png)
+
 The tools that come with it:
 
 - `scripts/helmet.py`: stand, core and panels; turns a solid shape into bonded plates, tiles and curved slopes
+- `scripts/brickheadz.py`: the BrickHeadz chassis with eyes, hair, arms and legs; `lineup` puts several figures in one model
 - `scripts/lego.py`: a `Frame` placement library, so no part origin is ever computed by hand, with mirroring and hinges
 - `scripts/check.py`: the connection and collision checks in one report, plus gaps under curved slopes and parts on a single stud
 - `scripts/viz.py`: contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler
-- `examples/`: `build_chief.py`, `build_deadpool.py`, `build_galactus.py`, `build_recipes.py` and the full bust `build_vision.py`
+- `examples/`: `build_chief.py`, `build_deadpool.py`, `build_galactus.py`, `build_recipes.py`, the full bust `build_vision.py`, and the figures
+  `build_brickheadz_geralt.py`, `build_brickheadz_chief.py`, `build_brickheadz_fox.py`, `build_brickheadz_recipes.py`
 
 To use it in Claude Code, link the folder into `~/.claude/skills/` (or `.claude/skills/` of your project). With a link
 the scripts find `server.py` in this repository by themselves:
@@ -159,9 +167,11 @@ The tests use a tiny generated part library, so Studio does not need to be insta
 
 ## License
 
-The code, the guides and the build scripts are under the [MIT license](LICENSE). It gives no rights to the LEGO, Marvel, Star Wars, Halo or
+The code, the guides and the build scripts are under the [MIT license](LICENSE). It gives no rights to the LEGO, Marvel, Star Wars, Halo, The Witcher or
 other characters, names and designs that the examples and guides refer to.
 
 The dome height maps in the [helmet guide](skills/lego-studio-design/references/helmet-guide.md) were derived from LDraw models licensed under
-[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/); authors and changes are listed in its section 16. No LEGO instructions, official
+[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/); authors and changes are listed in its section 16.
+The levels and hair depths in the [BrickHeadz guide](skills/lego-studio-design/references/brickheadz-guide.md) were measured on LDraw models
+under the same license, credited in its section 16. No LEGO instructions, official
 images or part geometry files are included in this repository.
