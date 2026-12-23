@@ -176,9 +176,6 @@ ln -s "$PWD/skills/lego-studio-design" ~/.claude/skills/
 If you copy the folder instead, set the environment variable `BRICKLINK_STUDIO_MCP_DIR` to this repository's folder.
 Either way, the scripts need the Python environment from [Installation](#installation).
 
-![Close-up of the head from four angles](docs/images/vision-head.png)
-
-![Earlier iteration of the bust, front and three-quarter view](docs/images/vision-bust-closeup.png)
 
 ## Safety
 
