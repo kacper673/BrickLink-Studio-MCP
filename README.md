@@ -37,19 +37,14 @@ Click a picture for full size.
 <table>
   <tr>
     <td width="50%" align="center"><a href="docs/images/vision-bust.png"><img src="docs/images/vision-bust.png" alt="Vision bust built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Vision bust</b>, 300 parts<br><a href="skills/lego-studio-design/examples/build_vision.py">build_vision.py</a></td>
-    <td width="50%" align="center"><a href="docs/images/helmet-examples.png"><img src="docs/images/helmet-examples.png" alt="Deadpool mask built by following the helmet guide: front and three-quarter views" width="100%"></a><br><b>Deadpool mask</b>, 434 parts<br><a href="skills/lego-studio-design/examples/build_deadpool.py">build_deadpool.py</a></td>
+    <td width="50%" align="center"><a href="docs/images/deadpool-mask.png"><img src="docs/images/deadpool-mask.png" alt="Deadpool mask built by script: front, three-quarter, side and back views" width="100%"></a><br><b>Deadpool mask</b>, 434 parts<br><a href="skills/lego-studio-design/examples/build_deadpool.py">build_deadpool.py</a></td>
   </tr>
 </table>
 
 <p align="center">
-  <a href="docs/images/brickheadz-dune.png"><img src="docs/images/brickheadz-dune.png" alt="Paul Atreides, Chani and the Guild Navigator from Dune as BrickHeadz-style figures" width="85%"></a>
+  <a href="docs/images/brickheadz-examples.png"><img src="docs/images/brickheadz-examples.png" alt="Figures built by following the BrickHeadz guide: Paul Atreides, Chani, a fox cub, a wizard, a ghost and the Guild Navigator" width="100%"></a>
 </p>
-<p align="center"><i>Dune in BrickHeadz style: Paul Atreides (141 parts), Chani (129) and the Guild Navigator in his tank (158) (<a href="skills/lego-studio-design/examples/build_brickheadz_dune.py">build_brickheadz_dune.py</a>)</i></p>
-
-<p align="center">
-  <a href="docs/images/brickheadz-examples.png"><img src="docs/images/brickheadz-examples.png" alt="Figures built by following the BrickHeadz guide: a fox cub, a wizard and a ghost" width="85%"></a>
-</p>
-<p align="center"><i>BrickHeadz-style figures: an animal, a robe with a hat and staff, and a floating ghost</i></p>
+<p align="center"><i>BrickHeadz-style figures: Paul Atreides, Chani, a fox cub, a wizard, a ghost and the Guild Navigator in his tank</i></p>
 
 ## Requirements
 
