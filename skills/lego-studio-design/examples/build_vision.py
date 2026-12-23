@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import numpy as np
+
 from lego import B, F, L, R, Frame, Model, P, server, world
 
 BLACK, DRED, WHITE = 0, 320, 15
@@ -24,6 +26,19 @@ W = world(m)
 def put(part, color, x0, z0, Y, face=F, sym=False):
     """Studs-up placement: footprint min corner (x0, z0) in studs, base at height Y (LDU)."""
     return W.put(part, color, x0, z0, Y / 8, face, sym)
+
+
+def curve(f, part, color, u, v, w=0, face="-v", sym=False):
+    """A curved slope with a stepped underside plus the plate its thick half rests on, so no slot stays open below it."""
+    f.put(part, color, u, v, w, face, sym)
+    if part in ("5093", "5095"):                        # wedges: only the stud under the thick corner is raised
+        right = (part == "5093") == (f.N @ np.cross(f.U, f.V) > 0)
+        f.put("3024", color, u + right, v + 1, w, sym=sym)
+        return
+    wide = part != "11477"
+    along = face[1] == "v"
+    du, dv = {"-v": (0, 1), "+v": (0, 0), "-u": (1, 0), "+u": (0, 0)}[face]
+    f.put("3023" if wide else "3024", color, u + du, v + dv, w, "-v" if along else "-u", sym)
 
 
 # =============================================================== pedestal ==
@@ -82,7 +97,7 @@ def snot_layer(Y, flip):
     put("30414", BODY, -5, -3, Y, F, sym=True)
     put("11211", BODY, -1, -3, Y, F)
     put("3005", BODY, -6, -3, Y, sym=True)
-    put("3010", BODY, -6, -2, Y, L, sym=True)
+    put("3010" if flip else "30414", BODY, -6, -2, Y, L, sym=True)     # below the shoulders: studs out for the flanks
     put("3005", BODY, -6, 2, Y, sym=True)
     put("3001", BODY, -5, -2, Y, sym=True)
     put("3003", BODY, -1, -2, Y)
@@ -112,14 +127,22 @@ YT = Y0 + 80  # top of the torso core
 # ---------------------------------------------------------- chest front ---
 CH = Frame(m, P(0, Y0, -60), (1, 0, 0), UP, (0, 0, -1))
 CH.put("3032", DRED, -6, 0, 0, sym=True)              # 4 tall x 6 wide
-CH.put("11477", BODY, -6, 0, 1, "-v", sym=True)
-CH.put("15068", BODY, -6, 2, 1, "+v", sym=True)      # upper chest rolls back to the shoulders
-CH.put("15068", BODY, -4, 2, 1, "+v", sym=True)
-CH.put("11477", WHITE, -2, 2, 1, "+v", sym=True)      # the yoke runs down beside the red strip
-CH.put("15068", DRED, -1, 2, 1, "+v")                # red strip down the centre
-CH.put("5093", BODY, -5, 0, 1, "-v", sym=True)
-CH.put("5095", BODY, -3, 0, 1, "-v", sym=True)       # red backing shows in the notches under the pecs
-CH.put("66956", CREAM, -1, 0, 1, "-v")              # gold diamond emblem
+curve(CH, "11477", BODY, -6, 0, 1, "-v", sym=True)
+curve(CH, "15068", BODY, -6, 2, 1, "+v", sym=True)      # upper chest rolls back to the shoulders
+curve(CH, "15068", BODY, -4, 2, 1, "+v", sym=True)
+curve(CH, "11477", WHITE, -2, 2, 1, "+v", sym=True)      # the yoke runs down beside the red strip
+curve(CH, "15068", DRED, -1, 2, 1, "+v")                # red strip down the centre
+curve(CH, "5093", BODY, -5, 0, 1, "-v", sym=True)
+curve(CH, "5095", BODY, -3, 0, 1, "-v", sym=True)       # red backing shows in the notches under the pecs
+curve(CH, "66956", CREAM, -1, 0, 1, "-v")              # gold diamond emblem
+m.step()
+
+# flanks: the ribs curve in below the shoulders instead of ending in a bare brick wall
+for sx in (-1, 1):
+    FL = Frame(m, P(sx * 120, Y0, -40), (0, 0, 1), UP, (sx, 0, 0))
+    FL.put("3020", BODY, 0, 0, 0)
+    for u in (0, 2):
+        curve(FL, "15068", BODY, u, 0, 1, "-v")
 m.step()
 
 # -------------------------------------------------- shoulders and collar --
@@ -131,18 +154,21 @@ put("3028", BODY, -6, -3, YT)
 for x, col in ((2, WHITE), (3, WHITE), (4, WHITE), (5, WHITE)):
     put("7302", col, x, -3, YT + 8, F, sym=True)      # silver-white yoke over the collarbones
 put("8235", CAPE, 2, 0, YT + 8, B, sym=True)
+put("3710", WHITE, 2, -1, YT + 8, sym=True)              # both rest one plate higher where they meet
+put("3710", CAPE, 2, 0, YT + 8, sym=True)
 put("85984", DRED, -2, -3, YT + 8, F, sym=True)
 put("85984", CAPE, -2, 2, YT + 8, B, sym=True)
 put("3031", DRED, -2, -2, YT + 8)
 put("3031", DRED, -2, -2, YT + 16)
 m.step()
 
-# cape: a panel of pleats hung on the back, its top edge rolled over
+# cape: hangs two studs below the chest; pairs of curves that meet in a ridge make three folds
 CP = Frame(m, P(0, Y0, 80), (1, 0, 0), UP, (0, 0, 1))
-CP.put("3032", CAPE, -6, 0, 0, sym=True)
-for u in (-6, -4, -2):
-    for v in (0, 2):
-        CP.put("15068", CAPE, u, v, 1, "-u", sym=True)
+for u in (-6, -2, 2):
+    CP.put("3032", CAPE, u, -2, 0, "-u")
+    for v in (-2, 0, 2):
+        curve(CP, "15068", CAPE, u, v, 1, "-u")
+        curve(CP, "15068", CAPE, u + 2, v, 1, "+u")
 put("3460", CAPE, -6, 3, YT)                         # fills the recess under the high half of the 15068s,
 put("3710", CAPE, 2, 3, YT)                          # which sits one plate above their low half
 for x in (-6, -4, -2, 0, 2, 4):
@@ -180,7 +206,7 @@ for sx in (-1, 1):
     HS = Frame(m, P(sx * 40, YC, -40), (0, 0, 1), UP, (sx, 0, 0))     # u runs front to back
     HS.put("3032", DRED, 0, 0, 0, "+u")
     for u in (0, 2):
-        HS.put("15068", DRED, u, 0, 1, "-v")
+        curve(HS, "15068", DRED, u, 0, 1, "-v")
     HS.put("3031", DRED, 0, 2, 1)
     HS.put("3069b", DRED, 0, 2, 2, "+u")
     HS.put("14769", COWL, 1, 2, 2)                  # round silver ear piece
@@ -197,11 +223,11 @@ FC.put("3020", DRED, -2, 0, 0)                          # jaw corners left open 
 FC.put("3032", DRED, -3, 2, 0)
 FACE = os.environ.get("FACE", "E")
 AZ = 212                                                # eye colour
-FC.put("5093", DRED, -3, 0, 1, "-v", sym=True)          # jaw
+curve(FC, "5093", DRED, -3, 0, 1, "-v", sym=True)          # jaw
 FC.put("85984", COWL, -3, 4, 1, "-u", sym=True)         # cowl comes round the temples
 FC.put("85984", COWL if FACE == "A" else DRED, -3, 2, 1, "-u", sym=True)   # cheek edge
 FC.put("15573", DRED, -1, 2, 1)                         # nose: one curved piece from bridge to tip
-FC.put("11477", DRED, -0.5, 2, 2, "+v")
+curve(FC, "11477", DRED, -0.5, 2, 2, "+v")
 FC.put("15573", DRED, -1, 5, 1)                         # forehead with the Mind Stone
 FC.put("98138", TYELLOW, -0.5, 5, 2)
 FC.put("3024", DRED, -2, 5, 1, sym=True)
@@ -216,7 +242,7 @@ if FACE == "A":                                         # square recessed eyes, 
     FC.put("3710", DRED, -2, 4, 1)
     FC.put("3069b", DRED, -2, 4, 2, sym=True)
 elif FACE == "B":                                       # wide slit eyes, smooth rounded chin
-    FC.put("15068", DRED, -1, 0, 1, "-v")
+    curve(FC, "15068", DRED, -1, 0, 1, "-v")
     FC.put("3024", DRED, -2, 2, 1, sym=True)
     FC.put("3070b", DRED, -2, 2, 2, sym=True)
     FC.put("15573", AZ, -1, 3, 1)                       # the jumper's shoulders widen each eye by half a stud
@@ -245,7 +271,7 @@ elif FACE == "C":                                       # wide slit eyes, rounde
     FC.put("49307", DRED, -2, 4, 2, "+v", sym=True)
     FC.put("3069b", DRED, -1, 4, 2)
 elif FACE == "D":                                       # hooded eyes: quarter-round iris on white, brow bumps, smooth chin
-    FC.put("15068", DRED, -1, 0, 1, "-v")
+    curve(FC, "15068", DRED, -1, 0, 1, "-v")
     FC.put("3024", DRED, -2, 2, 1, sym=True)
     FC.put("3070b", DRED, -2, 2, 2, sym=True)
     FC.put("15573", DRED, -1, 3, 1)
@@ -262,8 +288,8 @@ m.step()
 BK = Frame(m, P(0, YC, 40), (1, 0, 0), UP, (0, 0, 1))
 BK.put("3020", DRED, -2, 0, 0)
 BK.put("3032", DRED, -3, 2, 0)
-BK.put("5093", DRED, -3, 0, 1, "-v", sym=True)
-BK.put("15068", DRED, -1, 0, 1, "-v")
+curve(BK, "5093", DRED, -3, 0, 1, "-v", sym=True)
+curve(BK, "15068", DRED, -1, 0, 1, "-v")
 for v in (2, 4):
     BK.put("85984", DRED, -3, v, 1, "-u", sym=True)
 BK.put("3031", DRED, -2, 2, 1)
