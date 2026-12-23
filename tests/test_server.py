@@ -1,6 +1,8 @@
 """Regression tests for server.py, run against a tiny generated Studio folder."""
 import asyncio
+import functools
 import io
+import json
 import math
 import os
 import sys
@@ -16,6 +18,7 @@ from PIL import Image
 
 _studio = tempfile.TemporaryDirectory()
 os.environ["STUDIO_DIR"] = _studio.name
+os.environ["STUDIO_USER_DIR"] = str(Path(_studio.name) / "user")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
@@ -137,7 +140,7 @@ class ServerTest(unittest.TestCase):
 
     def test_tools_are_registered_with_their_parameters(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(len(tools), 27)
+        self.assertEqual(len(tools), 28)
         schema = tools["add_parts"].model_dump(by_alias=True)["inputSchema"]
         self.assertEqual(set(schema["properties"]), {"path", "parts", "submodel", "step", "new_step"})
         self.assertEqual(set(schema["required"]), {"path", "parts"})
@@ -473,6 +476,71 @@ class ServerTest(unittest.TestCase):
         server.export_parts_list(path, str(self.dir / "new" / "a.xml"))
         with self.assertRaises(FileExistsError):
             server.export_parts_list(path, str(self.dir / "new" / "a.xml"))
+
+    # ---- colours ----------------------------------------------------------
+    def colors(self, *rows, elements=(), known=()):
+        """Give Studio these colours (BrickLink id, LDraw code, name, rgb, alpha) and colours of the part 3005."""
+        table = Path(_studio.name) / "data" / "StudioColorDefinition.txt"
+        files = {table: table.read_text(encoding="utf-8"),
+                 Path(_studio.name) / "data" / "elementInfoList.json": None,
+                 Path(_studio.name) / "user" / "BLBrickMetaInfoV2" / "3005": None}
+        lines = []
+        for bl, code, name, rgb, alpha in rows:
+            c = [""] * 13
+            c[1], c[2], c[4], c[8], c[9], c[12] = str(bl), str(code), name, rgb, str(alpha), "o"
+            lines.append("\t".join(c) + "\n")
+        texts = [files[table] + "".join(lines),
+                 json.dumps([{"elementId": "1", "blItemNo": "3005", "blColorCode": str(c)} for c in elements]),
+                 json.dumps({"AvailableColors": [{"ColorId": c, "PriceInfo": None} for c in known]})]
+        for (file, old), text in zip(files.items(), texts):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+            self.addCleanup(file.unlink if old is None else functools.partial(file.write_text, old, encoding="utf-8"))
+        for name, value in (("_colors", None), ("_color_by_ldraw", {}), ("_ldconfig", None), ("_elements", None),
+                            ("_known_colors", {})):
+            patch = mock.patch.object(server, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    PALETTE = ((5, 4, "Red", "#B30006", 1), (59, 320, "Dark Red", "#6A0E15", 1), (7, 1, "Blue", "#0057A6", 1),
+               (17, 36, "Trans-Red", "#C81908", 0.5019608))
+
+    def test_parts_that_do_not_exist_in_their_color_are_found(self):
+        self.colors(*self.PALETTE, elements=[5], known=[7, 17])
+        path = self.model()
+        r = server.add_parts(path, [{"part": "3005", "x": 40 * i, "color": c} for i, c in enumerate((4, 1, 320, 320, 71))])
+        self.assertEqual([w.split(";")[0] for w in r["warnings"]],
+                         ["3005 is not known to exist in Dark Red", "3005 is not known to exist in Light Bluish Gray"])
+        r = server.check_colors(path)
+        self.assertEqual((r["total_parts"], r["unavailable_parts"], r["unknown"]), (5, 3, []))
+        worst = r["unavailable"][0]
+        self.assertEqual((worst["part"], worst["color"], worst["quantity"]), ("3005.dat", 320, 2))
+        self.assertEqual([c["name"] for c in worst["closest_colors"]], ["Red", "Blue"])  # not the transparent red
+        self.assertEqual(server.update_parts(path, [3, 4, 5], color="Red")["warnings"], [])
+        self.assertEqual(server.check_colors(path)["unavailable"], [])
+        self.assertEqual(server.get_part_info("3005")["colors"], ["Blue", "Red", "Trans-Red"])
+
+    def test_place_parts_warns_about_colors_that_do_not_exist(self):
+        self.colors(*self.PALETTE, elements=[5])
+        path = self.model()
+        self.assertEqual(server.place_parts(path, [{"part": "3005", "color": "Red"}])["warnings"], [])
+        self.assertEqual(server.place_parts(path, [{"part": "3005", "color": "Blue", "at": [2, 0]}])["warnings"],
+                         ["3005 is not known to exist in Blue; closest: Red"])
+
+    def test_parts_without_color_data_are_unknown_not_wrong(self):
+        path = self.model(0)
+        r = server.check_colors(path)
+        self.assertEqual((r["unavailable"], [u["reason"] for u in r["unknown"]]),
+                         ([], ["Studio has no colour data for this part"]))
+        server.add_parts(path, [{"part": "cup", "x": 40}])
+        self.assertEqual({u["reason"] for u in server.check_colors(path)["unknown"]},
+                         {"Studio has no colour data for this part", "not in Studio's part catalogue"})
+
+    def test_studio_colors_go_before_ldraw_colors(self):
+        self.colors(*self.PALETTE)
+        self.assertEqual(server.color_rgba(36), (200, 25, 8, 128))  # LDConfig.ldr of the test says FF0000
+        with mock.patch.object(server, "_colors", []), mock.patch.object(server, "_ldconfig", None):
+            self.assertEqual(server.color_rgba(36), (255, 0, 0, 128))
 
     # ---- add_parts input --------------------------------------------------
     def assertRejected(self, message, fn, *args, **kwargs):

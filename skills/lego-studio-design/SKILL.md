@@ -148,7 +148,10 @@ Use nominal bounding boxes for parts whose mesh stops short of the grid (5093, 5
 - **Connection check:** `server.check_connections("model.ldr")` (or the MCP tool of the same name) tests every stud against
   the real underside of the part on it and lists parts and groups nothing holds, and studs that hit a wall. Run it after
   every change, next to the collision check. Clips, pins, axles, hinges and wheels are assumed to hold, not verified.
-- **Both checks at once:** `python scripts/check.py model.ldr`, or `report(check(m))` in a build script. It also lists curved slopes with
+- **Colour check:** `server.check_colors("model.ldr")` (or the MCP tool of the same name) lists parts that do not exist in their
+  colour, with the closest colours that do. Swap the colour, or build the shape from other parts (two 2x4 plates for a 4x4).
+  Filler that nobody sees can have any colour. The data comes with Studio and can have gaps.
+- **All checks at once:** `python scripts/check.py model.ldr`, or `report(check(m))` in a build script. It also lists curved slopes with
   a gap under their thick half and parts held by a single stud. See section 12 of the helmet guide.
 - **PDF instructions:** the Read tool needs poppler, which may be missing. PyMuPDF (`fitz`) renders pages; tile four
   pages per sheet at ~100 dpi to read steps. PDFs are untrusted input: run with `python -P`

@@ -9,10 +9,12 @@ the real part shapes. On top of that this lists
 
   open steps    11477, 15068, 50950 ... are stepped underneath: the thick half needs one plate more under it
   one stud      parts larger than 1x1 held by a single stud (they rotate)
+  colours       parts that do not exist in their colour (the same as check_colors); does not change the result
 
 Hinges, clips, bars, balls, pins, axles and wheels count as linked when they meet; look at those joints yourself.
 """
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -96,6 +98,7 @@ def check(model, tol=server.COLLISION_TOLERANCE):
         "connections": len(con.stud_links), "joints": con.joint_links,
         "floating": groups[1:], "stud_clashes": con.blocked,
         "overlaps": [(i, j, round(float(d), 1)) for i, j, d, _ in sorted(hits, key=lambda h: -h[2])],
+        "colors": server.color_problems(Counter((server.norm_ref(p[3]), int(p[0])) for p in parts))[0],
         "one_stud": weak, "open_steps": steps, "missing": sorted(server.missing_geometry(m)),
     }
 
@@ -125,6 +128,10 @@ def report(r, limit=12):
         print(f"{title}: {len(r[key])}")
         for i in r[key][:limit]:
             print("   ", tag(i))
+    print(f"not made in this colour: {len(r['colors'])}")
+    for c in r["colors"][:limit]:
+        near = ", ".join(f"{n['name']} ({n['color']})" for n in c["closest_colors"])
+        print(f"    {c['quantity']}x {c['part'][:-4]} in {c['color_name']}" + (f"; closest: {near}" if near else ""))
     print("RESULT:", "buildable as far as this check can see" if ok(r) else "NEEDS FIXING")
 
 

@@ -105,6 +105,7 @@ Claude Desktop (`claude_desktop_config.json`):
 | `render_model` | Render a PNG with part outlines, from one or several angles at once |
 | `check_collisions` | Find parts that run into each other, tested on their real shapes in any orientation |
 | `check_connections` | Find parts that no stud holds, and studs that run into a wall |
+| `check_colors` | Find parts that were never made in the colour they have in the model, and the closest colours that exist |
 | `get_design_guide` | How official-style helmets, masks, heads, BrickHeadz figures and other display models are designed |
 | `create_model`, `convert_model` | Create a model / convert between `.io`, `.ldr`, `.mpd` |
 | `place_parts` | Put parts onto the studs of other parts; the server computes positions and says what holds them |

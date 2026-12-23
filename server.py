@@ -46,6 +46,8 @@ SKILL_DIR = Path(__file__).resolve().parent / "skills" / "lego-studio-design"
 STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", r"C:\Program Files\Studio 2.0"))
 LDRAW_DIR = STUDIO_DIR / "ldraw"
 DATA_DIR = STUDIO_DIR / "data"
+# what Studio downloads for the user, e.g. the colours in which BrickLink knows each part
+STUDIO_USER_DIR = Path(os.environ.get("STUDIO_USER_DIR") or Path(os.environ.get("LOCALAPPDATA", "")) / "Stud.io")
 IO_PASSWORD = b"soho0909"  # old Studio versions encrypt the zip with this
 STALE_ENTRIES = {"model.ldr", "model2.ldr", "modelv2.ldr", "model.lxfml", ".info"}
 
@@ -60,6 +62,7 @@ mcp = MCPServer(
         "occupies y..y+24 below its origin. Use get_part_info to check a part's exact "
         "bounds before placing it, render_model to look at the result and "
         "check_collisions and check_connections to catch overlaps and loose parts. "
+        "Many parts were never made in every colour: check_colors lists those that cannot be bought. "
         "Placement ids are 1-based per submodel and follow the file order: remove_parts, create_submodel "
         "and adding parts to an earlier step shift them, so re-list before further id-based edits. "
         "Every edit is kept as a version: use undo to take one back and compare_models to see what changed, "
@@ -206,6 +209,15 @@ def color_rgba(code: int) -> tuple[int, int, int, int]:
     global _ldconfig
     if _ldconfig is None:
         _ldconfig = {}
+        # Studio's own values come first: LDraw's are quite different for some colours, e.g. Medium Nougat
+        for c in sorted(load_colors(), key=lambda c: not c["_primary"]):
+            h = c["rgb"].lstrip("#")
+            if len(h) == 6 and c["ldraw_code"] not in _ldconfig and c["ldraw_code"] not in (16, 24):
+                try:
+                    a = round(float(c["alpha"] or 1) * 255)
+                except ValueError:
+                    a = 255
+                _ldconfig[c["ldraw_code"]] = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
         cfg = LDRAW_DIR / "LDConfig.ldr"
         if cfg.exists():
             for ln in cfg.read_text(encoding="utf-8-sig", errors="replace").splitlines():
@@ -215,20 +227,89 @@ def color_rgba(code: int) -> tuple[int, int, int, int]:
                         code_ = int(t[t.index("CODE") + 1])
                         h = t[t.index("VALUE") + 1].lstrip("#")
                         a = int(t[t.index("ALPHA") + 1]) if "ALPHA" in t else 255
-                        _ldconfig[code_] = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+                        _ldconfig.setdefault(code_, (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a))
                     except (ValueError, IndexError):
                         pass
-        for c in load_colors():
-            h = c["rgb"].lstrip("#")
-            if len(h) == 6 and c["ldraw_code"] not in _ldconfig:
-                try:
-                    a = int(float(c["alpha"] or 1) * 255)
-                except ValueError:
-                    a = 255
-                _ldconfig[c["ldraw_code"]] = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
     if code >= 0x2000000:  # direct colour
         return ((code >> 16) & 255, (code >> 8) & 255, code & 255, 255)
     return _ldconfig.get(code, (128, 128, 128, 255))
+
+
+_elements: dict[str, set[str]] | None = None
+_known_colors: dict[str, frozenset[str]] = {}
+
+
+def known_colors(number: str) -> frozenset[str]:
+    """BrickLink colour ids in which a BrickLink part exists, from Studio's data; empty if Studio has none for it."""
+    global _elements
+    if _elements is None:  # LEGO's element numbers, one per part and colour
+        _elements = {}
+        try:
+            for e in json.loads((DATA_DIR / "elementInfoList.json").read_text(encoding="utf-8-sig")):
+                _elements.setdefault(str(e["blItemNo"]).lower(), set()).add(str(e["blColorCode"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    key = number.lower()
+    if key not in _known_colors:
+        ids = set(_elements.get(key, ()))
+        try:  # one small file per part, updated by Studio
+            info = json.loads((STUDIO_USER_DIR / "BLBrickMetaInfoV2" / number).read_text(encoding="utf-8-sig"))
+            ids |= {str(c["ColorId"]) for c in info["AvailableColors"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        _known_colors[key] = frozenset(ids - {"0"})  # 0 = not applicable
+    return _known_colors[key]
+
+
+def _made_in(number: str) -> list[dict]:
+    """The colours of known_colors as entries of the colour table."""
+    ids = known_colors(number)
+    return list({c["bricklink_code"]: c for c in load_colors() if c["_primary"] and c["bricklink_code"] in ids}.values())
+
+
+def _lab(rgb: tuple[int, ...]) -> np.ndarray:
+    """An sRGB colour in CIELAB, where distances match how different colours look."""
+    c = np.array(rgb, dtype=float) / 255
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]]) @ c
+    f = np.cbrt(xyz / [0.9505, 1.0, 1.089])
+    f = np.where(f > 6 / 29, f, (f ** 3) * 841 / 108 + 4 / 29)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+def _closest(color: int, among: list[dict], limit: int = 4) -> list[dict]:
+    """The colours that look most like 'color'; transparent ones are only compared with each other."""
+    *rgb, alpha = color_rgba(color)
+    lab = _lab(rgb)
+    same = [c for c in among if (color_rgba(c["ldraw_code"])[3] < 255) == (alpha < 255)]
+    return sorted(same, key=lambda c: np.linalg.norm(_lab(color_rgba(c["ldraw_code"])[:3]) - lab))[:limit]
+
+
+def color_problems(pairs: Counter) -> tuple[list[dict], list[dict]]:
+    """Which (part, colour) pairs do not exist, and for which that is unknown."""
+    load_parts()
+    load_colors()
+    missing, unknown = [], []
+    for (ref, color), n in sorted(pairs.items(), key=lambda kv: (-kv[1], kv[0])):
+        number, code, problem = _shop_ids(ref, color, "bricklink")
+        row = {"part": ref, "description": _parts_by_ldraw.get(norm_ref(ref), {}).get("description", ""),
+               "color": color, "color_name": color_name(color), "quantity": n}
+        if not problem and not known_colors(number):
+            problem = "Studio has no colour data for this part"
+        if problem:
+            unknown.append({**row, "reason": problem})
+        elif code not in known_colors(number):
+            missing.append({**row, "bricklink": number, "closest_colors": [
+                {"color": c["ldraw_code"], "name": c["name"]} for c in _closest(color, _made_in(number))]})
+    return missing, unknown
+
+
+def color_warnings(placements) -> list[str]:
+    """Warnings for placements whose part does not exist in their colour."""
+    missing, _ = color_problems(Counter((norm_ref(p.ref), p.color) for p in placements if p.color not in (16, 24)))
+    return [f"{r['part'].removesuffix('.dat')} is not known to exist in {r['color_name']}"
+            + (f"; closest: {', '.join(c['name'] for c in r['closest_colors'])}" if r["closest_colors"] else "")
+            for r in missing[:20]]
 
 
 def lib_index() -> dict[str, Path]:
@@ -1306,6 +1387,7 @@ def get_part_info(part: str) -> dict:
 
     'bounds' includes studs; 'body_bounds' excludes them (studs add 4 LDU above the top face).
     Remember Y points down: min y is the top of the part. Size is also given in studs/plates.
+    'colors' are the colours the part was made in, as far as Studio knows.
     """
     ref = resolve_part(part)
     load_parts()
@@ -1313,6 +1395,8 @@ def get_part_info(part: str) -> dict:
     cat = _parts_by_ldraw.get(ref.lower())
     if cat:
         info.update(bricklink=cat["bl"], description=cat["description"])
+        load_colors()
+        info["colors"] = sorted(c["name"] for c in _made_in(cat["bl"])) if cat["bl"] else []
     for label, studs in (("bounds", True), ("body_bounds", False)):
         b = _lib_geo.bounds(ref, studs)
         if b is None:
@@ -1435,6 +1519,24 @@ def _shop_ids(ref: str, color: int, shop: str) -> tuple[str, str, str]:
         number = rebrickable.part_number(Path(cat["ldraw"]).stem)
         code = str(rebrickable.color_id(color, c["bricklink_name"], c["ldraw_name"], c["name"]) if c else "")
     return number, code, "" if code.isdigit() else f"no {'BrickLink' if shop == 'bricklink' else 'Rebrickable'} colour"
+
+
+@tool
+def check_colors(path: str, submodel: str = "") -> dict:
+    """Find parts that do not exist in the colour they have in the model, so that they could not be bought.
+
+    Compares every part/colour pair with the colours BrickLink and LEGO know for the part (data that comes with Studio;
+    it can have gaps, so tell the user to look a part up before giving up on it).
+    'unavailable' lists such pairs with the closest colours the part does exist in. Fix them with update_parts (find the
+    ids with list_placements, which filters by part and colour): another colour, or other parts of the same shape, e.g.
+    two 2x4 plates for a 4x4. A part that is hidden inside the model can have any colour.
+    'unknown' lists parts for which there is no data, e.g. custom parts.
+    """
+    m = Model.load(path)
+    pairs = Counter((norm_ref(f[3]), f[0]) for f in m.flat(m.sub(submodel)))
+    missing, unknown = color_problems(pairs)
+    return {"total_parts": sum(pairs.values()), "unavailable_parts": sum(r["quantity"] for r in missing),
+            "unavailable": missing, "unknown": unknown}
 
 
 @tool
@@ -1675,7 +1777,7 @@ def add_parts(path: str, parts: list[PartSpec], submodel: str = "", step: int | 
     m.save()
     new = _added(sub, at, len(lines))
     return {"added": len(lines), "ids": [p.id for p in new], "step": new[0].step if new else None,
-            "total_parts": m.total_parts()}
+            "warnings": color_warnings(p for p in new if m.sub_by_ref(p.ref) is None), "total_parts": m.total_parts()}
 
 
 Direction = Literal["up", "down", "front", "back", "left", "right"]
@@ -1735,6 +1837,7 @@ def _new_parts_report(m: Model, sub: Sub, new: list[Placement]) -> dict:
     overlaps = {tuple(sorted((owner[i], owner[j]))) for i, j, _, _ in hits if owner[i] != owner[j]}
     if overlaps:
         warnings.append("overlapping parts: " + ", ".join(f"{a} and {b}" for a, b in sorted(overlaps)[:20]))
+    warnings += color_warnings(new)
     placed = [{**{k: v for k, v in p.as_dict().items() if k in ("id", "part", "pos", "rot")},
                "attached_to": sorted(held[p.id])} for p in new]
     return {"ids": [p.id for p in new], "step": new[0].step if new else None, "placements": placed[:100],
@@ -1752,7 +1855,7 @@ def place_parts(path: str, parts: list[PlaceSpec], submodel: str = "", step: int
     [{"part": "3001"}, {"part": "3001", "on_new": 1, "at": [2, 0]}, {"part": "3039", "on_new": 2, "facing": "front"}]
     Studs on the side of a part work the same way: {"part": "3024", "on": 7, "side": "front"}.
     Returns the new placements, the ids each one is attached to, and warnings about parts that nothing holds, studs
-    that run into a wall and overlaps. step and new_step work as in add_parts.
+    that run into a wall, overlaps and parts that do not exist in their colour. step and new_step work as in add_parts.
     """
     specs = [PlaceSpec.model_validate(p) for p in parts]
     m = Model.load(path)
@@ -1928,7 +2031,9 @@ def update_parts(path: str, ids: list[int], submodel: str = "", color: int | str
         sub.lines[p.line] = fmt_line(code if code is not None else p.color, pos.tolist(), rot, ref or p.ref)
     m.save()
     after = {p.id: p for p in sub.placements()}
-    return {"updated": len(sel), "placements": [after[i].as_dict() for i in ids[:50]]}
+    changed = [after[p.id] for p in sel] if code is not None or ref else []
+    return {"updated": len(sel), "placements": [after[i].as_dict() for i in ids[:50]],
+            "warnings": color_warnings(p for p in changed if m.sub_by_ref(p.ref) is None)}
 
 
 @tool
