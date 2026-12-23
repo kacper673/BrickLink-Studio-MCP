@@ -171,5 +171,7 @@ The code, the guides and the build scripts are under the [MIT license](LICENSE).
 other characters, names and designs that the examples and guides refer to.
 
 The dome height maps in the [helmet guide](skills/lego-studio-design/references/helmet-guide.md) were derived from LDraw models licensed under
-[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/); authors and changes are listed in its section 16. No LEGO instructions, official
+[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/); authors and changes are listed in its section 16.
+The levels and hair depths in the [BrickHeadz guide](skills/lego-studio-design/references/brickheadz-guide.md) were measured on LDraw models
+under the same license, credited in its section 16. No LEGO instructions, official
 images or part geometry files are included in this repository.

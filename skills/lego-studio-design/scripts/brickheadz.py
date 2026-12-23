@@ -18,7 +18,7 @@ Only the height map class `Panel` is shared.
 
 Coordinates in studs: x right, z towards the back, the figure stands on x = z = 0 and looks to -z.
 Heights ("levels") are in plates above the table.  size 4 / size 3:
-    base plate 0-1, tiles 1-2, legs 2-6 / 2-4, torso 6-13 / 4-9, neck plate 13-14 / 9-10, head 14-24 / 10-18, crown plate 24-25 / 18-19
+    base plate 0-1, tiles 1-2, legs 2-6 / 2-4, torso 6-13 / 4-9, neck plate 13-14 / none, head 14-24 / 9-17, crown plate 24-25 / 17-18
 
 Panels are height maps as in helmet.py: H[v][u] = plates standing on that stud cell.
     front, back   u = x, v up from the chin      right, left   u = z (front is negative), v up from the chin
@@ -87,7 +87,7 @@ class BrickHead:
         self.symmetric = symmetric
         self.h = size / 2                             # half the width in studs
         big = size == 4
-        self.LEGS, self.TORSO, self.NECK, self.HEAD, self.CROWN = (2, 6, 13, 14, 24) if big else (2, 4, 9, 10, 18)
+        self.LEGS, self.TORSO, self.NECK, self.HEAD, self.CROWN = (2, 6, 13, 14, 24) if big else (2, 4, 9, 9, 17)
         self.plate = "3031" if big else "11212"       # 4x4 / 3x3
         self.panels, self._late = [], []              # _late: parts that go on after the height maps
         self.chest = self.cape = None
@@ -189,6 +189,7 @@ class BrickHead:
         """rows: colours of the front, from the waist up, one list (or one colour) per course.
 
         size 4 has 2 courses of bricks, size 3 one brick and 2 plates (3 rows).
+        collar: colour of the neck plate; size 3 has none, there it recolours the top row of plates all round.
         chest / cape: a colour turns the front / back wall into side studs with a height map 2 rows high on it
         (b.chest, b.cape), for beards, armour, bellies, coats, wings.
         """
@@ -202,7 +203,6 @@ class BrickHead:
         side = rows[0][0] if side is None else side
         back = side if back is None else back
         waist = side if waist is None else waist
-        collar = side if collar is None else collar
         base = T
         if s == 4:
             w.put("3031", waist, -2, -2, T)
@@ -225,11 +225,15 @@ class BrickHead:
                 self._studded_wall(name, z, face, out, base, special, waist, side)
                 continue
             y = base
-            for r, n in zip(rows if name == "chest" else [[back] * s] * count, heights):
+            wall = rows if name == "chest" else [[back] * s] * count
+            if s == 3 and collar is not None:
+                wall = wall[:2] + [[collar] * s]
+            for r, n in zip(wall, heights):
                 for a, k, c in runs(r):
                     w.put((BRICKS if n == 3 else ROW_PLATES)[k], c, a - h, z, y)
                 y += n
-        w.put(self.plate, collar, -h, -h, self.NECK)
+        if s == 4:                                    # the small cube stands on the torso without a plate between
+            w.put(self.plate, side if collar is None else collar, -h, -h, self.NECK)
         self.m.step()
         return self
 
@@ -343,8 +347,8 @@ class BrickHead:
                 w.put(part, color, x, z, y, face)
                 studs[name] |= {(c, r) for c in cells for r in rows}
         if s == 4:
-            for i in (0, 1):                          # 2 courses of 6 bricks; the corners belong to front, then sides
-                a, b = ((-2, 0), (-1,)) if i == 0 else ((-1,), (-2, 0))
+            for i in (0, 1):                          # 2 courses of 6 bricks; the corners belong to the sides, then front
+                a, b = ((-2, 0), (-1,)) if i == 1 else ((-1,), (-2, 0))
                 ring(H + 5 * i, (2 * i, 2 * i + 1),
                      [("22885", x, z, f, n, (x, x + 1)) for x in a for z, f, n in ((-2, F, "front"), (1, B, "back"))]
                      + [("22885", x, z, f, n, (z, z + 1)) for z in b for x, f, n in ((1, R, "right"), (-2, L, "left"))])

@@ -16,8 +16,8 @@ character's look. Do not copy an official set part for part, reproduce instructi
 present the result as an official product. The characters belong to their owners; selling models or instructions is a different matter that
 the user has to clear first.
 
-Three kinds of statement appear here. **Counted** facts come from the parts lists of 196 official sets. **Seen** facts were read from product
-photos of 194 sets. **House rules** come from the example builds in this repo. Section 16 says how sure each group is.
+Four kinds of statement appear here. **Counted** facts come from the parts lists of 196 official sets. **Measured** facts were read from LDraw
+models of 76 official sets. **Seen** facts were read from product photos of 194 sets. **House rules** come from the example builds in this repo. Section 16 says how sure each group is.
 
 ---
 
@@ -57,7 +57,7 @@ m.write("my_figure.ldr"); report(check(m))
 python scripts/viz.py render my_figure.ldr my_figure.png 0,5 32,15 90,5 150,15
 ```
 
-Views are `azimuth,elevation`: `0` front, `90` side, `180` back. The figure above has 81 parts and passes the check. A build takes a few seconds.
+Views are `azimuth,elevation`: `0` front, `90` side, `180` back. The figure above has 79 parts and passes the check. A build takes a few seconds.
 
 ---
 
@@ -102,9 +102,9 @@ The parts lists give it away: 46 of 94 single-figure sets contain exactly fourte
 
 ```
 Level in plates     what                                                  size 4            size 3
-crown plate         closes the cube; the hair line                        24-25             18-19
-head                side studs on all four sides                          14-24  (10)       10-18  (8)
-neck plate          collar, scarf, neckline                               13-14             9-10
+crown plate         closes the cube; the hair line                        24-25             17-18
+head                side studs on all four sides                          14-24  (10)       9-17  (8)
+neck plate          collar, scarf, neckline                               13-14             none
 torso               waist plate + 2 bricks / 1 brick + 2 plates           6-13              4-9
 legs                1x2 plates, then a plate that joins them              2-6               2-4
 base tiles          one row with studs, the rest smooth                   1-2               1-2
@@ -112,21 +112,26 @@ base plate          6x6                                                   0-1   
 ```
 
 **The numbers to remember**: legs 4, torso 7, neck 1, head 10, crown 1: **23 plates** above the base tiles, plus hair.
+Size 3: legs 2, torso 5, head 8, crown 1: **16 plates**; the small cube stands on the torso without a neck plate.
+
+All these levels are measured: size 4 in LDraw models of official sets (68 of 77 normal figures have their eyes at exactly the height this chassis gives),
+size 3 in Yoda (41627) and two more small figures (40353, 41618).
 
 **Head, size 4.** The 5-plate brick 22885 (1×2×1⅔, four side studs) again puts its studs on the plate grid: **5 plates = 2 studs**, so two
 courses of it are 10 plates = 4 studs, and every side of the cube is a clean 4×4 field.
 
 ```
 lower course (rows 0, 1)      upper course (rows 2, 3)        F B R L = side its studs face
-  B B B B                       R? = side bricks own the corners
-  L . . R                       L B B R
+  L B B R                       B B B B
   L . . R                       L . . R          the 2x2 hole: 2x2 brick, 2x2 brick,
-  F F F F                       L . . R          round 2x2 plate, 2x2 brick = 10 plates
-                                L F F R
+  L . . R                       L . . R          round 2x2 plate, 2x2 brick = 10 plates
+  L F F R                       F F F F
 ```
 
-Consequence: **the outer columns of the front have no stud in rows 2 and 3, those of the sides none in rows 0 and 1.** A single coloured cell there
-has nothing to hang on. `brickheadz.py` gives the plate underneath the colour of its neighbour, so only the outer tile changes colour. By hand, do the same.
+Two thirds of the measured heads have this order, the others have the courses swapped, which is just as good.
+
+Consequence: **the outer columns of the front have no stud in rows 0 and 1, those of the sides none in rows 2 and 3.** That includes the two eye cells: the
+eyes hang on the 1×4 plate of their row. A single coloured cell there has nothing to hang on. `brickheadz.py` gives the plate underneath the colour of its neighbour, so only the outer tile changes colour. By hand, do the same.
 
 **The brain.** The hidden 2×2 brick on top is pink in nearly every set (187 of 196 have one or more), and the bricks below it are odd bright colours.
 A joke of the designers and worth keeping; `guts=(brain, stomach, heart)`.
@@ -136,11 +141,13 @@ bridge between them, on the base it holds both legs.
 
 **Base, from the front**: 2×4 tile, then 41740, then a 1×4 tile. For a single column in the middle: two 33909 with their studs together, and a 1×4 tile
 on either side (`base(middle=True)`). For size 3: two jumpers 87580 between two 1×4 tiles, because an odd width sits half a stud off the grid.
+Sets up to about 2019 had a printed series tile on the front of the base and the figure one stud further back; later ones centre it, and so does the module.
 
 **Arms.** The two 22885 in the torso face sideways, one plate below the neck plate, and carry a 2×2 field: sleeve above, hand below.
 
 **Head, size 3.** One course of 11211 and one of 22885 on top, each a pinwheel of four round a single stud. The side stud of the brick is 10 LDU below its top,
 the lower stud of 22885 10 above its bottom: again 20 apart. Three rows on 8 plates; 4 LDU stay open at the bottom, so the lower bricks have the skin colour.
+The official small heads reach the same rows with other parts: corner bricks 26604 below, 32952 above.
 
 ---
 
@@ -172,7 +179,7 @@ Ranges exclude the upper bound; `sym=True` repeats an edit on the other side.
 |---|---|
 | 3 | forehead, fringe, headband |
 | 2 | forehead, eyelids, mask |
-| 1 | **eyes** in columns −2 and 1 |
+| 1 | **eyes** in columns −2 and 1 (77 of 77 measured pairs of normal figures are 3 studs apart, 68 at exactly this height) |
 | 0 | chin, beard, moustache, muzzle |
 
 | Feature | Seen in | How |
@@ -218,6 +225,22 @@ organic and still square. Three decisions: **hair line**, **outline**, **texture
 | Bun, pigtail, ponytail | Leia, Black Widow, Belle | a separate block of 2×2 plates and curves on studs of `r` or `b.back` |
 | Hair over the ear | Obi-Wan, Frodo, Arwen | the ear itself is a 1×2 tile or a 1×3 tile on the skin-coloured front column of the side, one plate proud |
 
+**How thick is official hair?** Measured in plates outside the 4×4×4 cube, one number per cell, top row first (`b.right` reads front to back).
+A plain face is 2. A `-1` row hangs below the chin line.
+
+```
+              side, short     side, long      side, bulge     back, long      back, bun       top, across
+row           41602 Rey       41599 W. Woman  41616 Hermione  41599 W. Woman  41602 Rey       most domes
+ 3            1 2 2 1         2 2 3 1         1 1 2 1         2 3 2 2         3 4 4 3         1 2 2 1
+ 2            1 2 2 1         3 3 4 2         2 2 2 2         3 4 3 3         3 5 5 3         or wider than the cube:
+ 1            1 1 3 2         3 3 4 2         2 3 3 2         3 4 3 3         2 5 5 2         1 2 3 3 2 1
+ 0            1 1 3 2         4 5 4 3         3 4 4 3         3 4 4 2         2 6 6 2
+-1            -               4 2 2 3         2 4 4 2         3 3 4 3         1 4 4 1
+```
+
+Read from it: **2 to 4 plates, 5 or 6 only for a bun; thickest low, thinnest at the crown; long hair hangs about one row below the head.**
+Fringes are 3 plates, one more than the face.
+
 Rules:
 
 - The hair stands **at least one plate proud** of the face. The edge is the hair line; without it the head looks painted.
@@ -244,6 +267,9 @@ Rules:
 | Round ears | Mickey, Jerry | dishes 6256 held by clips at the back corners of the crown |
 | Horns, montrals | Maleficent, Ahsoka | 45° slopes and 1-wide curves on the outer cells of the top |
 | Antennae, plant | Bee, Groot | single bars in open studs |
+
+Measured the same way: Stormtrooper (41620) has a face of 2 at the brow, 3 to 4 at the jaw and a dome of 1 2 2 1; the plain cowls of Batman and Batgirl
+(41585, 41586) are 1 or 2 plates on every side, with ears two cells wide and 4 to 5 plates high. **A helmet or cowl is thin; hair is thick.**
 
 Only 15 of 196 sets use a brick hinge, but 77 a clip and a bar. Angles are the exception here, the opposite of the big helmets.
 
@@ -380,9 +406,9 @@ Corners in studs, x to the right, z to the back, the figure centred on 0; levels
 | 8 | 22885 on both 3023, studs facing left and right |
 | 10 | 3941; 3010 front and back |
 | 13 | 3031 (−2, −2) |
-| 14 | 22885: two in front (−2, −2), (0, −2), two at the back (−2, 1), (0, 1), one each side (−2, −1), (1, −1), all studs outwards; 3003 (−1, −1) |
+| 14 | 22885: two left (−2, −2), (−2, 0), two right (1, −2), (1, 0), one in front (−1, −2), one at the back (−1, 1), all studs outwards; 3003 (−1, −1) |
 | 17 | 3003 |
-| 19 | 22885: two left (−2, −2), (−2, 0), two right (1, −2), (1, 0), one in front (−1, −2), one at the back (−1, 1) |
+| 19 | 22885: two in front (−2, −2), (0, −2), two at the back (−2, 1), (0, 1), one each side (−2, −1), (1, −1) |
 | 20 | 4032a |
 | 21 | 3003 bright pink |
 | 24 | 3031 |
@@ -455,9 +481,10 @@ attached and what changes in the body. Do not commit the PDFs or copy a set part
 - **Counted**: [Rebrickable downloads](https://rebrickable.com/downloads/), December 2026: 205 entries in the theme, 196 with a parts list. Shares are sets that contain a part,
   prints counted with their plain version.
 - **Seen**: product photos of 194 sets. Which part sits where was read from them, together with the parts lists; hidden joints were not visible.
-- **The chassis** was reconstructed from the parts lists and photos, not from instructions or 3D models of the sets. It agrees with three independent descriptions: legs 4 plates, torso
-  a 4×4 plate and two bricks with two 22885 as arm mounts, head twelve 22885 on a 4×4 plate, 23 plates in all. The order of the hidden 2×2 parts, the two pinwheels of size 3 and
-  `robe()` are this project's own solutions and may differ from the official ones.
+- **Measured**: LDraw models of 76 official sets from the [LDraw Official Model Repository](https://library.ldraw.org/omr/sets) (CC BY 2.0, most of them by
+  Vincent Messenet [Cheenzo] and Damien Roux [Darats], single ones by Orion Pobursky, Philippe Hurbain and Magnus Forsberg). Levels, courses of the head, eye positions and hair depths were read from them. The models are not part of this repo.
+- **The chassis** was first worked out from parts lists and photos and then compared with those models. Legs, torso, arm mounts, head, hidden 2×2 stack and crown of
+  size 4 agree plate for plate, the levels of size 3 as well. This project's own solutions are the pinwheels inside the size 3 head, `robe()`, `peg()` and the upright hand.
 - **From the part library**: stud positions, clip axes, print numbers.
 - **Weaker**: designers' and reviewers' statements were read as search excerpts, not in full articles. The "how" columns in sections 6 to 9 describe what the photos show; only what the
   four examples use has been test-built here. Catalogue rows for 2026 and 2027 come from the database and one photo each.
