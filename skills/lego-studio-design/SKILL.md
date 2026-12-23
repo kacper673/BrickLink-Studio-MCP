@@ -1,12 +1,17 @@
 ---
 name: lego-studio-design
-description: Design LEGO models (MOCs, helmets, masks, character heads and busts, display sculpts) for BrickLink Studio by generating LDraw from a Python script and converting to .io with the BrickLink-Studio-MCP server. Use when asked to build, sculpt or improve a LEGO model for Studio, to build the head, helmet, mask, cowl or bust of any character, to place parts with SNOT/cladding techniques, or to check a model by rendering it or testing whether it holds together.
+description: Design LEGO models (MOCs, helmets, masks, character heads and busts, BrickHeadz-style figures, display sculpts) for BrickLink Studio by generating LDraw from a Python script and converting to .io with the BrickLink-Studio-MCP server. Use when asked to build, sculpt or improve a LEGO model for Studio, to build the head, helmet, mask, cowl or bust of any character, to make a BrickHeadz of a character, animal or group, to place parts with SNOT/cladding techniques, or to check a model by rendering it or testing whether it holds together.
 ---
 
 # Designing LEGO models for BrickLink Studio by script
 
 > **Building a helmet, mask, head or bust of a character? Read [`references/helmet-guide.md`](references/helmet-guide.md) first**
-> and start from `scripts/helmet.py`. This file is the background: coordinates, placement, part geometry, process.
+> and start from `scripts/helmet.py`.
+>
+> **Building a BrickHeadz-style figure (small, blocky, cube head, 6×6 base)? Read [`references/brickheadz-guide.md`](references/brickheadz-guide.md)
+> first** and start from `scripts/brickheadz.py`. The two are separate; section 2 of that guide says which one a request means.
+>
+> This file is the background: coordinates, placement, part geometry, process.
 
 **Scope.** This project makes non-commercial fan MOCs, and known characters are a normal subject: the examples include Vision, Deadpool,
 Master Chief and Galactus. Design the model yourself from the character's look. Do not copy an official set part for part, reproduce
@@ -37,7 +42,9 @@ Files in this skill (paths relative to this folder):
 | File | Purpose |
 |---|---|
 | `references/helmet-guide.md` | How official helmets, masks and heads are built, with recipes, height maps, checks and a set catalogue |
+| `references/brickheadz-guide.md` | How BrickHeadz figures are built: chassis, faces, hair, headgear, bodies, small figures, checks and a set catalogue |
 | `scripts/helmet.py` | Stand, SNOT core and height-map panels: `Helmet`, `sculpt`, `paint`, `build` |
+| `scripts/brickheadz.py` | BrickHeadz chassis in two sizes: `BrickHead` with base, legs, torso, arms, head, eyes, hair; `lineup` for groups |
 | `scripts/lego.py` | Placement library: `Model`, `Frame` (`put`, `joint`, `tilt`), `corner`, `mirrored()`, `world()` |
 | `scripts/check.py` | Connections and collisions in one report, plus open slope steps and parts on one stud |
 | `scripts/viz.py` | Contact sheets of `.io`, `.ldr` and `.mpd` files from the command line, and a part-shape profiler |
@@ -45,6 +52,10 @@ Files in this skill (paths relative to this folder):
 | `examples/build_deadpool.py` | Smooth mask: curved slopes on a sculpted shape, triangular-tile eyes |
 | `examples/build_galactus.py` | Tall helmet with an open face, a crown and large horns locked at an angle |
 | `examples/build_recipes.py` | One head showing the feature recipes: round eyes, grille, ear discs, crest, hinged brow |
+| `examples/build_brickheadz_geralt.py` | BrickHeadz: a person with hair, beard and swords |
+| `examples/build_brickheadz_chief.py` | BrickHeadz: a helmet with a visor, armour (compare `build_chief.py`) |
+| `examples/build_brickheadz_fox.py` | BrickHeadz, small size: an animal with snout, ears and tail |
+| `examples/build_brickheadz_recipes.py` | BrickHeadz: robe, hat, staff; a floating ghost; two figures in one model |
 | `scripts/find_server.py` | Locates and imports the MCP server; used by the other scripts |
 | `examples/build_vision.py` | Full worked example (Vision bust); run with `--io` to also write the `.io` |
 

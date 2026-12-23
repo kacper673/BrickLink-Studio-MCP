@@ -60,6 +60,33 @@ class SkillTest(unittest.TestCase):
             images.append(out.read_bytes())
         self.assertEqual(*images)
 
+    def test_brickheadz_module(self):
+        """What works without real part geometry: the pure helpers and the checks of the arguments."""
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import lego
+before = dict(lego.SEAT)
+import brickheadz as bh
+assert all(lego.SEAT[k] == v for k, v in before.items())          # nothing helmets rely on is changed
+assert bh.runs([4, 15, 15, 4]) == [(0, 1, 4), (1, 2, 15), (3, 1, 4)]
+b = bh.BrickHead(lego.Model("x"))
+assert b.LEGS + 4 == b.TORSO and b.TORSO + 7 == b.NECK and b.HEAD + 10 == b.CROWN
+for size in (3, 4):                                               # sym=True mirrors about the middle of the cube
+    p = bh._Panel("front", None, (-5, 5), (0, 3), None, {"studs": set(), "cover": set()}, 1)
+    p.odd = size % 2
+    p.set(-1, 0, 0, 1, 2, sym=True)
+    assert p.height(-1, 0) == 2 and p.height(1 if size == 3 else 0, 0) == 2 and p.H.sum() == 4
+for wrong in (lambda: bh.BrickHead(lego.Model("x"), size=5), lambda: b.legs([1, 2]), lambda: b.torso([[1, 2]])):
+    try:
+        wrong()
+    except ValueError:
+        continue
+    raise AssertionError("bad arguments accepted")
+"""
+        r = subprocess.run([sys.executable, "-c", code, str(SKILL / "scripts")], capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
